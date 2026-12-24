@@ -133,8 +133,12 @@ public final class MainActivity extends Activity {
 
     private static Map<String, String> headers(String path) {
         Map<String, String> values = new HashMap<>();
-        boolean localWorker = "/document-worker.js".equals(path) || "/vendor/ocr/worker.min.js".equals(path);
-        String policy = localWorker ? CONTENT_POLICY.replace("script-src 'self'", "script-src 'self' blob:") : CONTENT_POLICY;
+        boolean ocrWorker = "/vendor/ocr/worker.min.js".equals(path);
+        String policy = CONTENT_POLICY;
+        if (ocrWorker || "/document-worker.js".equals(path)) {
+            policy = policy.replace("script-src 'self'", "script-src 'self' blob:");
+        }
+        if (ocrWorker) policy += "; connect-src 'self' data:";
         values.put("Content-Security-Policy", policy);
         values.put("X-Content-Type-Options", "nosniff");
         return values;

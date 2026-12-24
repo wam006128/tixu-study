@@ -123,9 +123,9 @@ async function useOcr(report, signal, run) {
   let worker;
   let progress;
   const stop = () => { void worker?.terminate(); };
-  let rejectAbort;
-  const aborted = new Promise((_, reject) => { rejectAbort = reject; });
-  const signalAborted = () => rejectAbort(signal.reason);
+  let interrupt;
+  const interrupted = new Promise((_, reject) => { interrupt = reject; });
+  const signalAborted = () => interrupt(signal.reason);
   try {
     report('正在载入本地 OCR');
     let languages = 'chi_sim+eng';
@@ -149,6 +149,7 @@ async function useOcr(report, signal, run) {
       langPath: here('vendor/ocr/lang'),
       workerBlobURL: false,
       cacheMethod: 'none',
+      errorHandler: () => interrupt(new Error('本地 OCR 组件无法完成识别。')),
       logger: ({ status, progress: value }) => {
         if (status === 'recognizing text') report(progress + ' · ' + Math.round(value * 100) + '%');
       }
@@ -160,14 +161,14 @@ async function useOcr(report, signal, run) {
       return instance;
     });
     signal.addEventListener('abort', signalAborted, { once: true });
-    worker = await Promise.race([start, aborted]);
+    worker = await Promise.race([start, interrupted]);
     signal.addEventListener('abort', stop, { once: true });
     return await Promise.race([run(async (image, label) => {
       progress = label;
       report(label);
       const result = await worker.recognize(image);
       return result.data.text.replace(/(?<=\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, '');
-    }), aborted]);
+    }), interrupted]);
   } finally {
     signal.removeEventListener('abort', stop);
     signal.removeEventListener('abort', signalAborted);
