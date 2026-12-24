@@ -1,20 +1,18 @@
-const parser = import('./parse.mjs');
-
-self.onmessage = async ({ data: { kind, data, source } }) => {
+self.onmessage = async ({ data: { kind, data, source, parserUrl, libraryUrl } }) => {
   try {
-    const { MAX_QUESTIONS, parseJson, parseText, parseTable, decodeText, parseDelimited, isQuestionTable, tableText } = await parser;
+    const { MAX_QUESTIONS, parseJson, parseText, parseTable, decodeText, parseDelimited, isQuestionTable, tableText } = await import(parserUrl || './parse.mjs');
     let questions = [];
     let raw = '';
     let html = '';
     const skipped = new Set();
     if (kind === 'word') {
-      importScripts('./vendor/mammoth/mammoth.min.js');
+      importScripts(libraryUrl || './vendor/mammoth/mammoth.min.js');
       const converted = await self.mammoth.convertToHtml({ arrayBuffer: data }, {
         convertImage: self.mammoth.images.imgElement(async () => ({}))
       });
       html = converted.value;
     } else if (kind === 'sheet') {
-      importScripts('./vendor/xlsx.full.min.js');
+      importScripts(libraryUrl || './vendor/xlsx.full.min.js');
       const workbook = self.XLSX.read(data, { type: 'array', dense: true, sheetRows: MAX_QUESTIONS + 41, cellFormula: false, bookVBA: false });
       const sheets = [];
       for (const name of workbook.SheetNames) {

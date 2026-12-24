@@ -10,9 +10,36 @@ export const ACCEPT = Object.keys(formats).map((extension) => '.' + extension).j
 let ocrScript;
 let pdfModule;
 const here = (path) => new URL(path, import.meta.url).href;
+const android = Boolean(window.TixuAndroid);
+const workerScripts = new Map();
+
+async function readLocalAsset(path, signal) {
+  const response = await fetch(here(path), { signal });
+  if (!response.ok) throw new Error('读取本地应用组件失败。');
+  return response;
+}
+
+// Android WebView can load worker entry points, but may fail to fetch their dependencies.
+// Fetch packaged scripts in the document and share their blob URLs with workers.
+function localWorkerScript(path) {
+  if (!workerScripts.has(path)) {
+    workerScripts.set(path, readLocalAsset(path).then((response) => response.blob())
+      .then((blob) => URL.createObjectURL(blob)).catch((error) => {
+        workerScripts.delete(path);
+        throw error;
+      }));
+  }
+  return workerScripts.get(path);
+}
 
 async function readDocument(file, kind, signal) {
-  const data = await file.arrayBuffer();
+  const libraryPath = kind === 'word' ? 'vendor/mammoth/mammoth.min.js'
+    : kind === 'sheet' ? 'vendor/xlsx.full.min.js' : null;
+  const [data, parserUrl, libraryUrl] = await Promise.all([
+    file.arrayBuffer(),
+    android ? localWorkerScript('parse.mjs') : undefined,
+    android && libraryPath ? localWorkerScript(libraryPath) : undefined
+  ]);
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const worker = new Worker(here('document-worker.js'));
@@ -25,7 +52,7 @@ async function readDocument(file, kind, signal) {
     signal.addEventListener('abort', stop, { once: true });
     worker.onmessage = ({ data }) => data.error ? settle(reject, new Error(data.error)) : settle(resolve, data);
     worker.onerror = () => settle(reject, new Error('文件读取组件启动失败。请刷新页面再试。'));
-    worker.postMessage({ kind, data, source: file.name }, [data]);
+    worker.postMessage({ kind, data, source: file.name, parserUrl, libraryUrl }, [data]);
   });
 }
 
@@ -99,11 +126,26 @@ async function useOcr(report, signal, run) {
   let rejectAbort;
   const aborted = new Promise((_, reject) => { rejectAbort = reject; });
   const signalAborted = () => rejectAbort(signal.reason);
-  signal.addEventListener('abort', signalAborted, { once: true });
   try {
-    const start = window.Tesseract.createWorker('chi_sim+eng', 1, {
+    report('正在载入本地 OCR');
+    let languages = 'chi_sim+eng';
+    let corePath = here('vendor/ocr/');
+    if (android) {
+      // The OCR loader recognizes paths ending in .js as a specific core file.
+      const [core, ...models] = await Promise.all([
+        localWorkerScript('vendor/ocr/tesseract-core-lstm.wasm.js'),
+        ...languages.split('+').map(async (code) => {
+          const response = await readLocalAsset('vendor/ocr/lang/' + code + '.traineddata.gz', signal);
+          return { code, data: new Uint8Array(await response.arrayBuffer()) };
+        })
+      ]);
+      corePath = core + '#core.js';
+      languages = models;
+    }
+    signal.throwIfAborted();
+    const start = window.Tesseract.createWorker(languages, 1, {
       workerPath: here('vendor/ocr/worker.min.js'),
-      corePath: here('vendor/ocr/'),
+      corePath,
       langPath: here('vendor/ocr/lang'),
       workerBlobURL: false,
       cacheMethod: 'none',
@@ -117,7 +159,7 @@ async function useOcr(report, signal, run) {
       }
       return instance;
     });
-    report('正在载入本地 OCR');
+    signal.addEventListener('abort', signalAborted, { once: true });
     worker = await Promise.race([start, aborted]);
     signal.addEventListener('abort', stop, { once: true });
     return await Promise.race([run(async (image, label) => {
@@ -180,6 +222,7 @@ async function readPdf(file, report, signal) {
   signal.throwIfAborted();
   const task = pdf.getDocument({
     data: bytes, isEvalSupported: false, disableFontFace: true,
+    ...(android ? { useWorkerFetch: false } : {}),
     cMapUrl: here('vendor/pdf/cmaps/'), cMapPacked: true,
     standardFontDataUrl: here('vendor/pdf/standard_fonts/'),
     wasmUrl: here('vendor/pdf/wasm/'), iccUrl: here('vendor/pdf/iccs/')

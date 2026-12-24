@@ -98,7 +98,7 @@ public final class MainActivity extends Activity {
                 try {
                     String mime = contentType(path);
                     return new WebResourceResponse(mime, mime.startsWith("text/") || mime.endsWith("javascript") ? "UTF-8" : null,
-                        200, "OK", headers(), getAssets().open("web/" + path.substring(1)));
+                        200, "OK", headers(path), getAssets().open("web/" + path.substring(1)));
                 } catch (IOException missingAsset) {
                     return missing();
                 }
@@ -131,9 +131,11 @@ public final class MainActivity extends Activity {
         return "https".equals(url.getScheme()) && HOST.equals(url.getHost()) && url.getPort() == -1;
     }
 
-    private static Map<String, String> headers() {
+    private static Map<String, String> headers(String path) {
         Map<String, String> values = new HashMap<>();
-        values.put("Content-Security-Policy", CONTENT_POLICY);
+        boolean localWorker = "/document-worker.js".equals(path) || "/vendor/ocr/worker.min.js".equals(path);
+        String policy = localWorker ? CONTENT_POLICY.replace("script-src 'self'", "script-src 'self' blob:") : CONTENT_POLICY;
+        values.put("Content-Security-Policy", policy);
         values.put("X-Content-Type-Options", "nosniff");
         return values;
     }
