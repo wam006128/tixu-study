@@ -1,0 +1,698 @@
+import { backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
+import { importFile } from './files.mjs';
+import { answerSignature, CHOICES, fingerprint, MAX_QUESTIONS, normalizeQuestion, parseText, problems, TYPES } from './parse.mjs';
+import { action, bankLink, button, empty, esc, icon, link, tally } from './ui.mjs';
+import { backup, bankQuestions, bankView, home, importView, library, mobileHead, navigation, practice, review } from './views.mjs';
+
+const main = document.querySelector('main');
+const rail = document.querySelector('#rail');
+const modal = document.querySelector('dialog');
+const toast = document.querySelector('#toast');
+const channel = 'BroadcastChannel' in window ? new BroadcastChannel('tixu-update') : null;
+const state = {
+  banks: [], marks: new Map(), session: null, byQuestion: new Map(), bankStats: new Map(), totals: {},
+  route: { page: 'home' }, list: { query: '', filter: '', page: 0 }, reviewPage: 0, gridPage: null,
+  intake: { tab: 'file', paste: '', preview: null, running: false, status: '', errors: [] }
+};
+let loaded = false;
+let busy = false;
+let refreshNext = false;
+let toastTime;
+let abortImport;
+let dialogSubmit;
+let dialogReturn;
+
+function questionIndex() {
+  state.byQuestion = new Map(state.banks.flatMap((bank) => bank.questions.map((question) => [question.id, { question, bank }])));
+}
+
+function countStats() {
+  const questions = Array.from(state.byQuestion.values(), (entry) => entry.question);
+  state.bankStats = new Map(state.banks.map((bank) => [bank.id, stats(bank.questions, state.marks)]));
+  state.totals = stats(questions, state.marks);
+}
+
+async function refresh() {
+  Object.assign(state, await load());
+  questionIndex();
+  countStats();
+}
+
+function activeBank() {
+  return state.banks.find((bank) => bank.id === state.route.id);
+}
+
+function restoreFocus(element) {
+  if (!element) return;
+  if (element.id) {
+    document.getElementById(element.id)?.focus({ preventScroll: true });
+  } else if (element.dataset.action) {
+    Array.from(main.querySelectorAll('[data-action]')).find((item) =>
+      item.dataset.action === element.dataset.action && item.dataset.value === element.dataset.value)?.focus({ preventScroll: true });
+  }
+}
+
+function render({ keepFocus = false } = {}) {
+  if (!loaded) return;
+  const before = keepFocus ? document.activeElement : null;
+  const { page } = state.route;
+  rail.innerHTML = navigation(page, state.totals.wrong);
+  document.querySelector('#mobile-top').innerHTML = mobileHead();
+  let view;
+  switch (page) {
+    case 'library': view = library(state); break;
+    case 'bank': view = activeBank() ? bankView(activeBank(), state)
+      : empty('books', '这个题库不存在', '可以回到列表查看其他题库。', link('我的题库', '#library', 'books', 'primary')); break;
+    case 'mistakes':
+    case 'favorites': view = review(state, page); break;
+    case 'import': view = importView(state); break;
+    case 'practice': view = practice(state); break;
+    case 'backup': view = backup(state); break;
+    default: view = home(state);
+  }
+  main.innerHTML = view;
+  main.setAttribute('aria-busy', 'false');
+  restoreFocus(before);
+}
+
+function onRoute() {
+  const [page, encoded] = location.hash.slice(1).split('/');
+  if (page === 'content') return;
+  let id;
+  try { id = decodeURIComponent(encoded ?? ''); } catch { id = ''; }
+  if (state.route.page !== page || state.route.id !== id) {
+    state.list = { query: '', filter: '', page: 0 };
+    state.reviewPage = 0;
+    state.gridPage = null;
+  }
+  state.route = { page: page || 'home', id };
+  render();
+  window.scrollTo(0, 0);
+  main.focus({ preventScroll: true });
+}
+
+function go(path) {
+  if (location.hash === path) onRoute();
+  else location.hash = path;
+}
+
+function tell(message, error = false) {
+  clearTimeout(toastTime);
+  toast.innerHTML = `<div class="toast ${error ? 'error' : ''}">${icon(error ? 'alert' : 'check')}<span>${esc(message)}</span></div>`;
+  toastTime = setTimeout(() => { toast.textContent = ''; }, 4200);
+}
+
+async function afterExternal() {
+  if (busy || modal.open || state.intake.running) {
+    refreshNext = true;
+    return;
+  }
+  try {
+    await refresh();
+    render({ keepFocus: true });
+  } catch {
+    tell('刷新本地数据失败。', true);
+  }
+}
+
+channel?.addEventListener('message', afterExternal);
+window.addEventListener('hashchange', onRoute);
+
+function publish() {
+  channel?.postMessage('updated');
+}
+
+async function write(run, initiator) {
+  if (busy) return;
+  busy = true;
+  if (initiator) initiator.disabled = true;
+  try {
+    await run();
+  } catch (error) {
+    if (error instanceof UpdatedElsewhere) {
+      await refresh();
+      render();
+    }
+    tell(error.message || '保存失败，请重试。', true);
+  } finally {
+    busy = false;
+    if (initiator?.isConnected) initiator.disabled = false;
+    if (refreshNext && !modal.open) {
+      refreshNext = false;
+      void afterExternal();
+    }
+  }
+}
+
+function openDialog(title, body, submit, label = '保存', variant = 'primary') {
+  if (!modal.open) dialogReturn = document.activeElement;
+  dialogSubmit = submit;
+  modal.innerHTML = `<form id="dialog-form"><header class="dialog-head"><h2 id="dialog-title">${esc(title)}</h2>
+    <button type="button" class="icon-button" aria-label="关闭" ${action('close-dialog')}>${icon('cross')}</button></header>
+    <div class="dialog-body">${body}</div><footer class="dialog-footer">
+    ${button('取消', 'close-dialog', { variant: 'secondary' })}
+    ${submit ? `<button class="btn ${variant}" type="submit">${esc(label)}</button>` : ''}</footer></form>`;
+  if (!modal.open) modal.showModal();
+  modal.querySelector('input:not([type=hidden]), select, textarea, .dialog-footer button')?.focus();
+}
+
+function closeDialog() {
+  if (modal.open) modal.close();
+}
+
+modal.addEventListener('close', () => {
+  dialogSubmit = null;
+  restoreFocus(dialogReturn);
+  if (refreshNext && !busy) {
+    refreshNext = false;
+    void afterExternal();
+  }
+});
+
+function download(name, contents, type) {
+  if (window.TixuAndroid && typeof window.TixuAndroid.saveText === 'function') {
+    window.TixuAndroid.saveText(name, contents, type.split(';', 1)[0]);
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([contents], { type }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function updateIntakeStatus(label) {
+  state.intake.status = label;
+  const node = document.querySelector('#import-status');
+  if (node) node.textContent = label;
+}
+
+function createPreview(entries) {
+  const sources = entries.map(({ questions, ...source }) => ({ ...source, recognized: questions.length }));
+  const questions = entries.flatMap((source, sourceIndex) =>
+    source.questions.map((question) => ({ ...question, previewSource: sourceIndex, ocr: source.ocr })));
+  if (questions.length > MAX_QUESTIONS) throw new Error('本次识别超过 10,000 题，请分批导入。');
+  const title = sources.length === 1 ? sources[0].name.replace(/\.[^.]+$/u, '').slice(0, 80) : '新导入的题库';
+  state.intake.preview = { questions, sources, title, target: '', page: 0, filter: '', rawSource: sources.findIndex((source) => source.raw) };
+}
+
+async function intakeFiles(files) {
+  if (!files.length || state.intake.running) return;
+  const intake = state.intake;
+  const abort = new AbortController();
+  abortImport = abort;
+  intake.errors = [];
+  intake.preview = null;
+  intake.running = true;
+  intake.status = '准备读取文件…';
+  render();
+  const sources = [];
+  let questionCount = 0;
+  try {
+    for (const [index, file] of files.entries()) {
+      abort.signal.throwIfAborted();
+      try {
+        const result = await importFile(file, (line) => updateIntakeStatus((files.length > 1 ? '文件 ' + (index + 1) + ' / ' + files.length + ' · ' : '') + line), abort.signal);
+        if (questionCount + result.questions.length > MAX_QUESTIONS) throw new Error('本次导入最多 10,000 题，可分批导入。');
+        questionCount += result.questions.length;
+        sources.push({ name: file.name, ...result });
+        for (const message of result.warnings ?? []) intake.errors.push(file.name + ' · ' + message);
+      } catch (error) {
+        abort.signal.throwIfAborted();
+        intake.errors.push(file.name + ' · ' + (error.message || '读取失败'));
+      }
+    }
+    if (sources.length) createPreview(sources);
+  } catch (error) {
+    if (!abort.signal.aborted) intake.errors.push(error.message);
+  } finally {
+    intake.running = false;
+    abortImport = undefined;
+    if (state.route.page === 'import') render();
+    if (refreshNext) {
+      refreshNext = false;
+      void afterExternal();
+    }
+  }
+}
+
+async function commitImport(form) {
+  const preview = state.intake.preview;
+  if (!preview?.questions.length) return;
+  const destination = String(form.get('target') || '');
+  const existing = destination ? state.banks.find((bank) => bank.id === destination) : undefined;
+  if (destination && !existing) throw new UpdatedElsewhere();
+  const title = existing?.title || String(form.get('title')).trim();
+  if (!title) throw new Error('请输入题库名称。');
+  const bank = existing ?? { id: newId(), title, source: preview.sources.length === 1 ? preview.sources[0].name : '批量导入', createdAt: Date.now(), questions: [] };
+  const known = new Map(bank.questions.map((q) => [fingerprint(q), q]));
+  const additions = [];
+  let repeated = 0;
+  let conflicting = 0;
+  for (const { ocr, previewSource, ...item } of preview.questions) {
+    const key = fingerprint(item);
+    const previous = known.get(key);
+    if (previous) {
+      repeated += 1;
+      if (previous.type !== item.type || answerSignature(previous) !== answerSignature(item)) conflicting += 1;
+      continue;
+    }
+    const question = { ...item, id: newId() };
+    additions.push(question);
+    known.set(key, question);
+  }
+  if (additions.length) {
+    await saveBank({ ...bank, questions: [...bank.questions, ...additions] }, bank.rev);
+    state.intake.preview = null;
+    state.intake.errors = [];
+    state.intake.paste = '';
+    await refresh();
+    publish();
+    go(bankLink(bank.id));
+  }
+  tell((additions.length ? '已入库 ' + tally(additions.length) + ' 题' : '没有新增题目') +
+    (repeated ? ' · 跳过重复 ' + tally(repeated) + ' 题' : '') +
+    (conflicting ? '（' + tally(conflicting) + ' 题的题型或答案有差异，保留已有题）' : ''));
+}
+
+function questionDialog(question, save, status = '编辑题目') {
+  const types = Object.entries(TYPES).map(([key, label]) =>
+    `<option value="${key}" ${question.type === key ? 'selected' : ''}>${label}</option>`).join('');
+  const buildOptions = () => [...CHOICES].map((key) => {
+    const option = question.options.find((item) => item.key === key);
+    return `<label class="option-input" data-option-key="${key}" ${question.type === 'judge' && !'AB'.includes(key) && !option ? 'hidden' : ''}><span>${key}</span><input name="option-${key}" value="${esc(option?.text)}" placeholder="选项 ${key}"></label>`;
+  }).join('');
+  const fields = `<div class="edit-grid"><label>题型<select name="type" id="edit-type">${types}</select></label>
+    <label>章节<input name="topic" value="${esc(question.topic)}"></label></div>
+    <label>题干<textarea name="stem" rows="3" required>${esc(question.stem)}</textarea></label>
+    <fieldset id="edit-options" class="edit-options"><legend>选项</legend>${buildOptions()}</fieldset>
+    <label>正确答案<input name="answer" value="${esc(question.answer.join('') || (question.answerIssue ? '' : question.answerNote))}" placeholder="如 A 或 AC；判断题可填正确、错误"></label>
+    <label>解析<textarea name="explanation" rows="2">${esc(question.explanation)}</textarea></label>
+    ${problems(question).length && question.stem ? `<p class="notice">${esc(problems(question).join('、'))}${question.answerIssue && question.answerNote ? ' · 原文答案 ' + esc(question.answerNote) : ''}</p>` : ''}`;
+  openDialog(status, fields, async (form) => {
+    const entry = normalizeQuestion({
+      ...question, stem: form.get('stem'), type: form.get('type'), topic: form.get('topic'),
+      options: Array.from(CHOICES, (key) => ({ key, text: form.get('option-' + key) })),
+      answer: form.get('answer'), answerNote: '', answerIssue: undefined, explanation: form.get('explanation')
+    });
+    await save(entry);
+    closeDialog();
+    render({ keepFocus: true });
+  });
+}
+
+function editQuestion(id) {
+  const entry = state.byQuestion.get(id);
+  if (!entry) return;
+  const { question, bank } = entry;
+  questionDialog(question, async (next) => {
+    await saveBank({ ...bank, questions: bank.questions.map((q) => q.id === id ? { ...next, id } : q) }, bank.rev);
+    await refresh();
+    publish();
+    tell(problems(next).length ? '已保存，题目仍待校对。' : '题目已保存。');
+  });
+}
+
+function addQuestion(bank) {
+  if (!bank) return;
+  questionDialog(normalizeQuestion({ type: 'single' }), async (question) => {
+    await saveBank({ ...bank, questions: [...bank.questions, { ...question, id: newId() }] }, bank.rev);
+    await refresh();
+    publish();
+    tell(problems(question).length ? '已添加，题目仍待校对。' : '已添加题目。');
+  }, '新增题目');
+}
+
+function manageBank(bank) {
+  if (!bank) return;
+  openDialog('题库管理', `<label>题库名称<input name="title" maxlength="80" required value="${esc(bank.title)}"></label>
+    <div class="dialog-tools">${button('导出题库', 'export-bank', { value: bank.id, glyph: 'download', variant: 'secondary' })}
+    ${button('删除题库', 'delete-bank-confirm', { value: bank.id, glyph: 'trash', variant: 'danger-text' })}</div>`, async (form) => {
+    const title = String(form.get('title')).trim();
+    if (!title) throw new Error('题库名称不能为空。');
+    await saveBank({ ...bank, title }, bank.rev);
+    await refresh();
+    closeDialog();
+    publish();
+    render();
+    tell('题库名称已保存。');
+  });
+}
+
+function configure(bank) {
+  if (!bank) return;
+  const ready = bank.questions.filter((question) => !problems(question).length);
+  const topics = [...new Set(ready.map((question) => question.topic).filter(Boolean))];
+  const current = state.session && !state.session.finishedAt && state.session.bankId === bank.id;
+  openDialog('练习设置', `${current ? link('继续未完成的练习', '#practice', 'arrow', 'secondary resume-link') : ''}
+    <div class="edit-grid"><label>练习顺序<select name="mode"><option value="sequence">顺序练习</option><option value="shuffle">随机练习</option></select></label>
+      <label>题目数量<select name="count"><option value="all">全部</option><option value="10">10 题</option><option value="20">20 题</option><option value="50">50 题</option></select></label></div>
+    <div class="edit-grid"><label>题型<select name="type"><option value="">全部题型</option>
+      ${Object.entries(TYPES).map(([key, title]) => `<option value="${key}">${title}</option>`).join('')}</select></label>
+      <label>章节<select name="topic"><option value="">全部章节</option>${topics.map((topic) => `<option>${esc(topic)}</option>`).join('')}</select></label></div>`,
+  async (form) => {
+    const mode = form.get('mode');
+    const matches = ready.filter((q) => (!form.get('type') || q.type === form.get('type')) && (!form.get('topic') || q.topic === form.get('topic')));
+    const ordered = mode === 'shuffle' ? shuffled(matches) : matches;
+    const count = form.get('count') === 'all' ? ordered.length : Number(form.get('count'));
+    await startRound(ordered.slice(0, count).map((q) => q.id), { mode, bankId: bank.id, title: bank.title });
+  }, '开始练习');
+}
+
+async function startRound(ids, options, confirmed = false) {
+  if (!ids.length) throw new Error('这个范围没有可练习的题目。');
+  if (!confirmed && state.session && !state.session.finishedAt) {
+    openDialog('开始新练习？', `<p>还在进行的「${esc(state.session.title)}」会结束。已提交的答案仍计入学习记录。</p>
+      ${link('回到当前练习', '#practice', 'arrow', 'secondary resume-link')}`,
+    () => startRound(ids, options, true), '开始新练习');
+    return;
+  }
+  const session = { ...options, ids, index: 0, drafts: {}, results: {}, startedAt: Date.now(), finishedAt: null };
+  await persistSession(session);
+  closeDialog();
+  state.gridPage = null;
+  go('#practice');
+  requestAnimationFrame(() => document.querySelector('#question-title')?.focus({ preventScroll: true }));
+}
+
+async function persistSession(session, grade) {
+  const result = await saveSession(session, state.session?.rev, grade);
+  state.session = result.session;
+  if (result.mark) {
+    state.marks.set(result.mark.id, result.mark);
+    countStats();
+  }
+  publish();
+}
+
+async function choose(key) {
+  const session = state.session;
+  const id = session?.ids[session.index];
+  const q = state.byQuestion.get(id)?.question;
+  if (!q?.options.some((option) => option.key === key) || session.finishedAt || session.results[id]) return;
+  const previous = session.drafts[id] || [];
+  const selection = q.type === 'multiple' ? previous.includes(key) ? previous.filter((choice) => choice !== key) : [...previous, key] : [key];
+  if (selection === previous || selection.join('') === previous.join('')) return;
+  await persistSession({ ...session, drafts: { ...session.drafts, [id]: selection } });
+  for (const option of main.querySelectorAll('.option')) {
+    const selected = selection.includes(option.dataset.choice);
+    option.classList.toggle('picked', selected);
+    option.setAttribute('aria-pressed', String(selected));
+  }
+  const submit = main.querySelector('#main-practice-action');
+  if (submit) submit.disabled = !selection.length || Boolean(problems(q).length);
+}
+
+async function submitAnswer() {
+  const session = state.session;
+  const id = session?.ids[session.index];
+  const { question, bank } = state.byQuestion.get(id) ?? {};
+  if (!question || session.finishedAt || session.results[id]) return;
+  const answer = [...question.answer].sort();
+  const chosen = [...(session.drafts[id] || [])].sort();
+  if (!chosen.length || problems(question).length) return;
+  const correct = answer.join('') === chosen.join('');
+  const drafts = { ...session.drafts };
+  delete drafts[id];
+  await persistSession({ ...session, drafts, results: { ...session.results, [id]: { chosen, answer, correct } } }, { id, bankId: bank.id, correct });
+  render();
+  document.querySelector('#main-practice-action')?.focus({ preventScroll: true });
+}
+
+async function jump(index) {
+  const session = state.session;
+  if (!session || session.finishedAt || index < 0 || index >= session.ids.length || index === session.index) return;
+  await persistSession({ ...session, index });
+  state.gridPage = null;
+  render();
+  const heading = document.querySelector('#question-title');
+  heading?.focus({ preventScroll: true });
+  document.querySelector('#question-card')?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+}
+
+function confirmFinish() {
+  const session = state.session;
+  if (!session || session.finishedAt) return;
+  const missing = session.ids.length - Object.keys(session.results).length;
+  if (!missing) return finishRound();
+  openDialog('结束这一轮？', `<p>还有 ${tally(missing)} 题未作答。结束后可查看本轮结果。</p>`, finishRound, '结束练习');
+}
+
+async function finishRound() {
+  const session = state.session;
+  if (!session || session.finishedAt) return;
+  await persistSession({ ...session, finishedAt: Date.now() });
+  closeDialog();
+  render();
+  window.scrollTo(0, 0);
+  main.focus({ preventScroll: true });
+}
+
+function presentBackup() {
+  const date = new Date().toLocaleDateString('sv-SE');
+  download('题序备份-' + date + '.json', JSON.stringify(backupData(state), null, 2), 'application/json');
+}
+
+const actions = {
+  'close-dialog': () => closeDialog(),
+  'intake-tab': (value) => { if (!state.intake.running) { state.intake.tab = value; render({ keepFocus: true }); } },
+  'choose-files': () => document.querySelector('#file-input')?.click(),
+  'cancel-import': () => abortImport?.abort(),
+  'reset-intake': () => { state.intake.preview = null; state.intake.errors = []; render(); },
+  'preview-page': (value) => { state.intake.preview.page = Number(value); render({ keepFocus: true }); },
+  'bank-page': (value) => { state.list.page = Number(value); render({ keepFocus: true }); },
+  'review-page': (value) => { state.reviewPage = Number(value); render({ keepFocus: true }); },
+  'grid-page': (value) => { state.gridPage = Number(value); render({ keepFocus: true }); },
+  'remove-preview': (value) => { state.intake.preview.questions.splice(Number(value), 1); render({ keepFocus: true }); },
+  'edit-preview': (value) => {
+    const question = state.intake.preview.questions[value];
+    if (question) questionDialog(question, (next) => {
+      state.intake.preview.questions[value] = { ...next, ocr: question.ocr, previewSource: question.previewSource };
+    }, '校对题目');
+  },
+  template: () => download('题序导入模板.csv', '\uFEFF题干,A,B,C,D,答案,题型,章节,解析\r\n"下面哪项属于可再生能源？",太阳能,煤炭,石油,天然气,A,单选,能源基础,太阳能是可再生能源。\r\n', 'text/csv;charset=utf-8'),
+  'edit-question': (value) => editQuestion(value),
+  'new-question': (value) => addQuestion(state.banks.find((bank) => bank.id === value)),
+  'bank-menu': (value) => manageBank(state.banks.find((bank) => bank.id === value)),
+  'export-bank': (value) => {
+    const bank = state.banks.find((item) => item.id === value);
+    if (bank) download(bank.title.replace(/[\\/:*?"<>|]/gu, '-') + '.json',
+      JSON.stringify({ title: bank.title, questions: bank.questions }, null, 2), 'application/json');
+  },
+  'delete-bank-confirm': (value) => {
+    const bank = state.banks.find((item) => item.id === value);
+    if (!bank) return;
+    openDialog('删除这套题库？', `<p>「${esc(bank.title)}」及其 ${tally(bank.questions.length)} 道题的做题记录会从本地移除。</p>`,
+      async () => {
+        await removeBank(bank);
+        await refresh();
+        publish();
+        closeDialog();
+        go('#library');
+        tell('题库已删除。');
+      }, '确认删除', 'danger');
+  },
+  favorite: async (id) => {
+    const bankId = state.byQuestion.get(id)?.bank.id;
+    if (!bankId) return;
+    const mark = await toggleFavorite(id, bankId);
+    state.marks.set(id, mark);
+    countStats();
+    publish();
+    render({ keepFocus: true });
+    tell(mark.favorite ? '已收藏' : '已取消收藏');
+  },
+  configure: (id) => configure(state.banks.find((bank) => bank.id === id)),
+  'start-default': async (id) => {
+    const bank = state.banks.find((item) => item.id === id);
+    if (!bank) return;
+    await startRound(bank.questions.filter((q) => !problems(q).length).map((q) => q.id), { mode: 'sequence', bankId: id, title: bank.title });
+  },
+  'review-start': async (kind) => {
+    const isWrong = kind === 'mistakes';
+    const picked = Array.from(state.byQuestion.values()).filter(({ question }) =>
+      state.marks.get(question.id)?.[isWrong ? 'needsReview' : 'favorite'] && !problems(question).length);
+    await startRound(picked.map(({ question }) => question.id), { mode: kind, title: isWrong ? '错题重练' : '收藏练习' });
+  },
+  'round-mistakes': async () => {
+    const { ids, results, bankId } = state.session;
+    await startRound(ids.filter((id) => results[id] && !results[id].correct && state.byQuestion.has(id)), { mode: 'mistakes', bankId, title: '本轮错题' });
+  },
+  choose,
+  'submit-answer': submitAnswer,
+  jump: (value) => jump(Number(value)),
+  previous: () => jump(state.session.index - 1),
+  next: () => state.session.index + 1 === state.session.ids.length ? confirmFinish() : jump(state.session.index + 1),
+  'finish-confirm': confirmFinish,
+  'export-backup': presentBackup,
+  'read-backup': () => document.querySelector('#backup-file')?.click()
+};
+
+document.addEventListener('click', (event) => {
+  const trigger = event.target.closest('[data-action]');
+  if (trigger && !trigger.disabled && !busy) {
+    const handler = actions[trigger.dataset.action];
+    if (handler) {
+      const actionName = trigger.dataset.action;
+      const useLock = !['choose-files', 'read-backup', 'close-dialog', 'cancel-import'].includes(actionName);
+      if (useLock) void write(() => handler(trigger.dataset.value), ['choose', 'submit-answer'].includes(actionName) ? trigger : undefined);
+      else handler(trigger.dataset.value);
+    }
+  }
+  if (event.target.closest('.resume-link')) closeDialog();
+});
+
+document.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = new FormData(event.target);
+  const submitter = event.submitter;
+  switch (event.target.id) {
+    case 'dialog-form':
+      if (dialogSubmit) void write(() => dialogSubmit(form), submitter);
+      break;
+    case 'paste-form':
+      void write(() => {
+        const raw = String(form.get('pasted') || '').trim();
+        if (!raw) throw new Error('请先粘贴题目和答案。');
+        state.intake.errors = [];
+        const name = '粘贴的题目';
+        const skipped = new Set();
+        createPreview([{ name, raw, skipped, questions: parseText(raw, name, skipped) }]);
+        render();
+      }, submitter);
+      break;
+    case 'raw-form':
+      void write(() => {
+        const stage = state.intake.preview;
+        const raw = String(form.get('extracted') || '');
+        const index = stage.rawSource;
+        const source = stage.sources[index];
+        const skipped = new Set();
+        const questions = stage.questions.filter((question) => question.previewSource !== index);
+        const parsed = parseText(raw, source.name, skipped);
+        for (const question of parsed) questions.push({ ...question, previewSource: index, ocr: source.ocr });
+        if (questions.length > MAX_QUESTIONS) throw new Error('识别结果超过 10,000 题，请分批导入。');
+        questions.sort((a, b) => a.previewSource - b.previewSource);
+        Object.assign(source, { raw, skipped, recognized: parsed.length, rawDraft: undefined });
+        Object.assign(stage, { questions, page: 0, filter: '' });
+        if (!raw) stage.rawSource = stage.sources.findIndex((item) => item.raw);
+        render();
+      }, submitter);
+      break;
+    case 'import-save':
+      void write(() => commitImport(form), submitter);
+      break;
+  }
+});
+
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'bank-search') {
+    state.list.query = event.target.value;
+    state.list.page = 0;
+    document.querySelector('#bank-questions').innerHTML = bankQuestions(activeBank(), state);
+  }
+  if (event.target.id === 'pasted') state.intake.paste = event.target.value;
+  if (event.target.id === 'intake-name') state.intake.preview.title = event.target.value;
+  if (event.target.id === 'extracted') {
+    const preview = state.intake.preview;
+    preview.sources[preview.rawSource].rawDraft = event.target.value;
+  }
+});
+
+function showExtracted() {
+  const stage = state.intake.preview;
+  const source = stage?.sources[stage.rawSource];
+  const field = main.querySelector('#extracted');
+  if (source && field) field.value = source.rawDraft ?? source.raw;
+}
+
+document.addEventListener('toggle', (event) => {
+  if (event.target.matches?.('.raw-panel[open]')) showExtracted();
+}, true);
+
+document.addEventListener('change', async (event) => {
+  const target = event.target;
+  if (target.id === 'bank-filter') {
+    state.list.filter = target.value;
+    state.list.page = 0;
+    document.querySelector('#bank-questions').innerHTML = bankQuestions(activeBank(), state);
+  }
+  if (target.id === 'intake-target') {
+    state.intake.preview.target = target.value;
+    document.querySelector('#intake-name-label').hidden = Boolean(target.value);
+    document.querySelector('#intake-name').required = !target.value;
+  }
+  if (target.id === 'preview-filter') {
+    Object.assign(state.intake.preview, { filter: target.value, page: 0 });
+    render({ keepFocus: true });
+  }
+  if (target.id === 'raw-source') {
+    state.intake.preview.rawSource = Number(target.value);
+    showExtracted();
+  }
+  if (target.id === 'edit-type') {
+    for (const option of modal.querySelectorAll('[data-option-key]')) {
+      option.hidden = target.value === 'judge' && !'AB'.includes(option.dataset.optionKey) && !option.querySelector('input').value.trim();
+    }
+  }
+  if (target.id === 'file-input') await intakeFiles(Array.from(target.files));
+  if (target.id === 'backup-file' && target.files.length) {
+    const [file] = target.files;
+    target.value = '';
+    void write(async () => {
+      if (file.size > 40 * 1024 * 1024) throw new Error('备份文件超过 40 MB。');
+      let contents;
+      try { contents = JSON.parse(await file.text()); }
+      catch { throw new Error('备份 JSON 读取失败。'); }
+      openDialog('恢复备份', `<p>将合并「${esc(file.name)}」中的缺失题库与记录。</p>`, async () => {
+        const result = await mergeBackup(contents);
+        await refresh();
+        publish();
+        closeDialog();
+        render();
+        tell('已恢复 ' + result.importedBanks + ' 个题库、' + result.importedMarks + ' 条记录。');
+      }, '确认恢复');
+    });
+  }
+});
+
+for (const eventName of ['dragover', 'dragleave', 'drop']) {
+  document.addEventListener(eventName, (event) => {
+    const zone = event.target.closest('#drop-zone');
+    if (!zone) return;
+    event.preventDefault();
+    zone.classList.toggle('dragging', eventName === 'dragover');
+    if (eventName === 'drop') void intakeFiles(Array.from(event.dataTransfer.files));
+  });
+}
+
+window.addEventListener('keydown', (event) => {
+  if (state.route.page !== 'practice' || modal.open || busy || event.altKey || event.metaKey || event.ctrlKey || event.isComposing || event.repeat) return;
+  if (event.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  const key = event.key.toUpperCase();
+  if (key.length === 1 && CHOICES.includes(key)) {
+    const option = main.querySelector('[data-choice="' + key + '"]');
+    if (option && !option.disabled) {
+      event.preventDefault();
+      option.click();
+    }
+  }
+  if (event.key === 'Enter' && !event.target.closest?.('button, a')) {
+    const next = document.querySelector('#main-practice-action');
+    if (next && !next.disabled) {
+      event.preventDefault();
+      next.click();
+    }
+  }
+});
+
+try {
+  await initialize();
+  await refresh();
+  loaded = true;
+  onRoute();
+} catch (error) {
+  main.setAttribute('aria-busy', 'false');
+  main.innerHTML = empty('alert', '题序启动失败', error.message || '请使用启动脚本打开题序。');
+}

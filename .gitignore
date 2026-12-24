@@ -1,0 +1,12 @@
+.pack-work/
+.playwright-cli/
+.release-private/
+.codex-attachments/
+dist/
+*.apk
+*.p12
+*.pk8
+*.jks
+*.keystore
+*.dpapi
+*.v4.idsig

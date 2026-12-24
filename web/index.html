@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f5ef">
+  <title>题序 · 本地刷题</title>
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/fonts/noto-serif-sc.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a href="#content" class="skip-link">跳到主要内容</a>
+  <div class="shell">
+    <aside class="rail" id="rail"></aside>
+    <div class="surface">
+      <header id="mobile-top" class="mobile-top"></header>
+      <main id="content" tabindex="-1" aria-busy="true">
+        <p class="loading-copy">正在打开题库…</p>
+      </main>
+    </div>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div class="toast-region" id="toast" role="status" aria-live="polite"></div>
+  <noscript>请启用 JavaScript 后重新打开题序。</noscript>
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>
