@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { answerSignature, decodeText, fingerprint, parseDelimited, parseJson, parseTable, parseText, problems, tableText } from '../web/parse.mjs';
 
@@ -199,10 +198,4 @@ test('重复题比较选项含义，选项换序后答案仍可相同', () => {
   assert.equal(fingerprint(left), fingerprint(right));
   assert.equal(answerSignature(left), answerSignature(right));
   assert.notEqual(answerSignature(left), answerSignature(wrong));
-});
-
-test('示例题库包含三种可练题型', () => {
-  const { questions } = JSON.parse(readFileSync(new URL('../web/data/demo.json', import.meta.url), 'utf8'));
-  assert.deepEqual([...new Set(questions.map((item) => item.type))].sort(), ['judge', 'multiple', 'single']);
-  assert.ok(questions.every((item) => problems(item).length === 0));
 });

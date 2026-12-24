@@ -1,6 +1,7 @@
 import { fingerprint, normalizeQuestion, problems, MAX_QUESTIONS } from './parse.mjs';
 
 const databaseName = 'tixu-local';
+const bundledBankUrl = null;
 const stores = ['banks', 'marks', 'session', 'settings'];
 const connection = new Promise((resolve, reject) => {
   const opening = indexedDB.open(databaseName, 1);
@@ -45,9 +46,10 @@ export const newId = () => crypto.randomUUID();
 const blankMark = (id) => ({ id, attempts: 0, correct: 0, favorite: false, needsReview: false, lastAt: 0 });
 
 export async function initialize() {
+  if (!bundledBankUrl) return;
   const seeded = await transaction(['settings'], 'readonly', async ({ settings }) => read(settings.get('installed')));
   if (seeded) return;
-  const response = await fetch('data/demo.json');
+  const response = await fetch(bundledBankUrl);
   if (!response.ok) throw new Error('预装题库读取失败。');
   const bank = await response.json();
   await transaction(['settings', 'banks'], 'readwrite', async ({ settings, banks }) => {

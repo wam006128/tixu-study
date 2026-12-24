@@ -8,8 +8,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $assetsRoot = (Resolve-Path -LiteralPath $WebRoot).ProviderPath
-if (!(Test-Path -LiteralPath (Join-Path $assetsRoot 'data/demo.json')) -or
-    (Test-Path -LiteralPath (Join-Path $assetsRoot 'data/mayuan.json'))) { throw '请选择已审查的公开网页资源。' }
+if ((Test-Path -LiteralPath (Join-Path $assetsRoot 'data')) -or
+    !(Select-String -LiteralPath (Join-Path $assetsRoot 'data.mjs') -SimpleMatch 'const bundledBankUrl = null;' -Quiet)) {
+    throw '请选择通过 Stage-Public 准备的不含题库的网页资源。'
+}
 
 $root = Join-Path $PSScriptRoot '../platforms/android'
 $tools = Join-Path $Sdk 'build-tools/35.0.0'

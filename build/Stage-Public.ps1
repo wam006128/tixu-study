@@ -6,7 +6,7 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $target = [IO.Path]::GetFullPath($Destination)
 if (Test-Path -LiteralPath $target) { throw '请选择一个新的公开源码暂存目录。' }
 
-New-Item -ItemType Directory -Path (Join-Path $target 'web/assets'),(Join-Path $target 'web/data'),(Join-Path $target 'tests') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $target 'web/assets'),(Join-Path $target 'tests') -Force | Out-Null
 $web = Join-Path $root 'web'
 $files = @('app.mjs','data.mjs','document-worker.js','files.mjs','index.html','parse.mjs','style.css','ui.mjs','views.mjs')
 foreach ($name in $files) {
@@ -15,7 +15,6 @@ foreach ($name in $files) {
 foreach ($name in @('mark.svg','study-desk.webp')) {
     Copy-Item -LiteralPath (Join-Path $web ('assets/' + $name)) -Destination (Join-Path $target 'web/assets')
 }
-Copy-Item -LiteralPath (Join-Path $web 'data/demo.json') -Destination (Join-Path $target 'web/data')
 Copy-Item -LiteralPath (Join-Path $web 'vendor') -Destination (Join-Path $target 'web') -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'platforms'),(Join-Path $root 'build') -Destination $target -Recurse
 foreach ($name in @('server.mjs','start.cmd')) {
@@ -26,13 +25,18 @@ Copy-Item -LiteralPath (Join-Path $root 'build/README.public.md') -Destination (
 
 $dataScript = Join-Path $target 'web/data.mjs'
 $source = Get-Content -Raw -LiteralPath $dataScript
-$source = $source.Replace('data/mayuan.json','data/demo.json')
-if (!$source.Contains("fetch('data/demo.json')")) { throw '公开来源配置需要人工核对。' }
+$source = $source.Replace("const bundledBankUrl = 'data/mayuan.json';",'const bundledBankUrl = null;')
+if (!$source.Contains('const bundledBankUrl = null;')) { throw '公开版本的题库配置需要核对。' }
 Set-Content -LiteralPath $dataScript -Value $source -Encoding utf8
 
 @'
 dist/
 .pack-work/
+.playwright-cli/
+.release-private/
+.codex-attachments/
+web/data/
+*.dpapi
 *.apk
 *.exe
 *.v4.idsig
