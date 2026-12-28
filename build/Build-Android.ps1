@@ -27,7 +27,9 @@ $aligned = Join-Path $build 'TiXu-Android-unsigned.apk'
 
 if (Test-Path -LiteralPath $build) { throw '请选择一个新的 Android 构建目录。' }
 New-Item -ItemType Directory -Force -Path $build,$classes,$dex,$assets | Out-Null
-Copy-Item -LiteralPath $assetsRoot -Destination (Join-Path $assets 'web') -Recurse
+$namespace = Join-Path $assets 'tixu'
+New-Item -ItemType Directory -Path $namespace | Out-Null
+Copy-Item -LiteralPath $assetsRoot -Destination (Join-Path $namespace 'web') -Recurse
 
 function Run-AndroidTool([string]$Tool, [string[]]$Arguments) {
     & $Tool @Arguments
@@ -38,9 +40,18 @@ $aapt = Join-Path $tools 'aapt2.exe'
 Run-AndroidTool $aapt @('compile','--dir',(Join-Path $root 'res'),'-o',$resourceZip)
 Run-AndroidTool $aapt @('link','-I',$platformJar,'--manifest',(Join-Path $root 'AndroidManifest.xml'),
     '-o',$resourceApk,$resourceZip)
+$permissions = Run-AndroidTool $aapt @('dump','permissions',$resourceApk)
+if ($permissions -match 'android\.permission\.INTERNET\b') {
+    throw '题序离线版的 Android 安装包不得声明联网权限。'
+}
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File -Filter '*.java' | Select-Object -ExpandProperty FullName)
 Run-AndroidTool (Join-Path $Jdk 'bin/javac.exe') (@('--release','8','-encoding','UTF-8','-cp',$platformJar,'-d',$classes) + $sources)
 Run-AndroidTool (Join-Path $Jdk 'bin/jar.exe') @("-J-Djava.io.tmpdir=$build",'cf',$classJar,'-C',$classes,'.')
+# Share one set of compiled Java classes and reviewed offline assets with the host.
+$library = Join-Path $root 'library'
+$aar = Join-Path $build 'TiXu-Study.aar'
+Run-AndroidTool (Join-Path $Jdk 'bin/jar.exe') @("-J-Djava.io.tmpdir=$build",'cMf',$aar,
+    '-C',$library,'AndroidManifest.xml','-C',$library,'proguard.txt','-C',$build,'classes.jar','-C',$build,'assets')
 Run-AndroidTool (Join-Path $Jdk 'bin/java.exe') @('-cp',(Join-Path $tools 'lib/d8.jar'),'com.android.tools.r8.D8',
     '--release','--min-api','26','--lib',$platformJar,'--output',$dex,$classJar)
 Run-AndroidTool (Join-Path $Jdk 'bin/jar.exe') @("-J-Djava.io.tmpdir=$build",'uf',$resourceApk,'-C',$dex,'classes.dex','-C',$build,'assets')

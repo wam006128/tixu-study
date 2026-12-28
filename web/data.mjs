@@ -1,5 +1,7 @@
 import { fingerprint, normalizeQuestion, problems, MAX_QUESTIONS } from './parse.mjs';
 
+import { dayCount, planKey } from './plan.mjs';
+
 const databaseName = 'tixu-local';
 const bundledBankUrl = null;
 const stores = ['banks', 'marks', 'session', 'settings'];
@@ -60,12 +62,29 @@ export async function initialize() {
 }
 
 export function load() {
-  return transaction(['banks', 'marks', 'session'], 'readonly', async ({ banks, marks, session }) => {
-    const [bankRows, markRows, current] = await Promise.all([
-      read(banks.getAll()), read(marks.getAll()), read(session.get('current'))
+  return transaction(['banks', 'marks', 'session', 'settings'], 'readonly', async ({ banks, marks, session, settings }) => {
+    const [bankRows, markRows, current, configs] = await Promise.all([
+      read(banks.getAll()), read(marks.getAll()), read(session.get('current')), read(settings.getAll())
     ]);
     bankRows.sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh-CN'));
-    return { banks: bankRows, marks: new Map(markRows.map((mark) => [mark.id, mark])), session: current ?? null };
+    const plans = new Map(configs.filter((row) => row.id.startsWith('plan:')).map((row) => [row.id, row]));
+    return { plans, banks: bankRows, marks: new Map(markRows.map((mark) => [mark.id, mark])), session: current ?? null };
+  });
+}
+
+export function savePlan(bankId, schedule, expected) {
+  const id = planKey(bankId);
+  return transaction(['settings', 'banks'], 'readwrite', async ({ settings, banks }) => {
+    const current = await read(settings.get(id));
+    if (current?.rev !== expected || (bankId && !await read(banks.getKey(bankId)))) throw new UpdatedElsewhere();
+    if (!schedule) {
+      settings.delete(id);
+      return;
+    }
+    const { start, end, ids } = schedule;
+    if (!dayCount(start, end)) throw new Error('完成日期应在开始当天或之后。');
+    if (!ids.length) throw new Error('请先补全题目和答案。');
+    settings.put({ id, bankId, start, end, ids, createdAt: current?.createdAt ?? Date.now(), rev: newId() });
   });
 }
 
@@ -81,10 +100,18 @@ export function saveBank(bank, expected) {
 }
 
 export function removeBank(bank) {
-  return transaction(['banks', 'marks', 'session'], 'readwrite', async ({ banks, marks, session }) => {
+  return transaction(['banks', 'marks', 'session', 'settings'], 'readwrite', async ({ banks, marks, session, settings }) => {
     const [existing, current] = await Promise.all([read(banks.get(bank.id)), read(session.get('current'))]);
     if (existing?.rev !== bank.rev) throw new UpdatedElsewhere();
     banks.delete(bank.id);
+    settings.delete(planKey(bank.id));
+    const overall = await read(settings.get(planKey()));
+    if (overall) {
+      const deleted = new Set(bank.questions.map((q) => q.id));
+      const ids = overall.ids.filter((id) => !deleted.has(id));
+      if (!ids.length) settings.delete(overall.id);
+      else if (ids.length !== overall.ids.length) settings.put({ ...overall, ids, rev: newId() });
+    }
     for (const question of existing.questions) marks.delete(question.id);
     if (!current) return;
     const removed = new Set(existing.questions.map((question) => question.id));
@@ -138,7 +165,9 @@ export function backupData(workspace) {
   return {
     format: 'tixu-backup', version: 1, exportedAt: new Date().toISOString(),
     banks: workspace.banks.map(({ id, title, source, createdAt, questions }) => ({ id, title, source, createdAt, questions })),
-    marks: [...workspace.marks.values()]
+    marks: [...workspace.marks.values()],
+    plans: Array.from(workspace.plans.values(), ({ bankId, start, end, ids, createdAt }) =>
+      ({ bankId, start, end, ids, createdAt }))
   };
 }
 
@@ -151,11 +180,12 @@ export function mergeBackup(value) {
     throw new Error('请选择由题序导出的备份 JSON。');
   }
   if (value.banks.length > 200) throw new Error('一份备份最多恢复 200 个题库。');
-  return transaction(['banks', 'marks'], 'readwrite', async ({ banks, marks }) => {
-    const [present, oldMarks] = await Promise.all([read(banks.getAll()), read(marks.getAll())]);
+  return transaction(['banks', 'marks', 'settings'], 'readwrite', async ({ banks, marks, settings }) => {
+    const [present, oldMarks, oldSettings] = await Promise.all([read(banks.getAll()), read(marks.getAll()), read(settings.getAllKeys())]);
     const bankIds = new Set(present.map((bank) => bank.id));
     const questionIds = new Set(present.flatMap((bank) => bank.questions.map((question) => question.id)));
     const restored = new Map();
+    const owners = new Map();
     const known = new Map(present.map((bank) => [bank.id, new Map(bank.questions.map((q) => [q.id, fingerprint(q)]))]));
     const usedMarks = new Set(oldMarks.map((mark) => mark.id));
     let importedBanks = 0;
@@ -167,6 +197,7 @@ export function mergeBackup(value) {
         for (const question of bank.questions) {
           if (question?.id && matching?.get(question.id) === fingerprint(normalizeQuestion(question))) {
             restored.set(question.id, question.id);
+            owners.set(question.id, bank.id);
           }
         }
         continue;
@@ -179,6 +210,7 @@ export function mergeBackup(value) {
         const id = questionIds.has(item.id) ? newId() : item.id;
         questionIds.add(id);
         restored.set(item.id, id);
+        owners.set(id, bank.id);
         questions.push({ ...q, id });
       }
       bankIds.add(bank.id);
@@ -196,7 +228,25 @@ export function mergeBackup(value) {
       marks.put({ id, attempts, correct, favorite: row.favorite === true, needsReview: row.needsReview === true, lastAt: Number(row.lastAt) || 0 });
       importedMarks += 1;
     }
-    return { importedBanks, importedMarks };
+    const occupied = new Set(oldSettings);
+    let importedPlans = 0;
+    for (const plan of Array.isArray(value.plans) ? value.plans : []) {
+      if (!plan || typeof plan.bankId !== 'string' || (plan.bankId && !bankIds.has(plan.bankId)) ||
+          !dayCount(plan.start, plan.end) || !Array.isArray(plan.ids)) continue;
+      const id = planKey(plan.bankId);
+      if (occupied.has(id)) continue;
+      const ids = new Set();
+      for (const original of plan.ids) {
+        const mapped = restored.get(original);
+        if (mapped && (!plan.bankId || owners.get(mapped) === plan.bankId)) ids.add(mapped);
+      }
+      if (!ids.size) continue;
+      const createdAt = Number.isSafeInteger(plan.createdAt) && plan.createdAt > 0 ? plan.createdAt : Date.now();
+      settings.put({ id, bankId: plan.bankId, ids: [...ids], start: plan.start, end: plan.end, createdAt, rev: newId() });
+      occupied.add(id);
+      importedPlans += 1;
+    }
+    return { importedBanks, importedMarks, importedPlans };
   });
 }
 

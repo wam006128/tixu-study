@@ -1,8 +1,9 @@
-import { backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
+import { backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, savePlan, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
+import { addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
 import { importFile } from './files.mjs';
 import { answerSignature, CHOICES, fingerprint, MAX_QUESTIONS, normalizeQuestion, parseText, problems, TYPES } from './parse.mjs';
 import { action, bankLink, button, empty, esc, icon, link, tally } from './ui.mjs';
-import { backup, bankQuestions, bankView, home, importView, library, mobileHead, navigation, practice, review } from './views.mjs';
+import { backup, bankQuestions, bankView, home, importView, library, mobileHead, navigation, practice, review, schedule } from './views.mjs';
 
 const main = document.querySelector('main');
 const rail = document.querySelector('#rail');
@@ -66,6 +67,7 @@ function render({ keepFocus = false } = {}) {
     case 'mistakes':
     case 'favorites': view = review(state, page); break;
     case 'import': view = importView(state); break;
+    case 'plan': view = schedule(state); break;
     case 'practice': view = practice(state); break;
     case 'backup': view = backup(state); break;
     default: view = home(state);
@@ -76,7 +78,7 @@ function render({ keepFocus = false } = {}) {
 }
 
 function onRoute() {
-  const [page, encoded] = location.hash.slice(1).split('/');
+  const [page, encoded, day] = location.hash.slice(1).split('/');
   if (page === 'content') return;
   let id;
   try { id = decodeURIComponent(encoded ?? ''); } catch { id = ''; }
@@ -85,7 +87,8 @@ function onRoute() {
     state.reviewPage = 0;
     state.gridPage = null;
   }
-  state.route = { page: page || 'home', id };
+  state.route = { page: page || 'home', id, day };
+  state.planPage = 0;
   render();
   window.scrollTo(0, 0);
   main.focus({ preventScroll: true });
@@ -391,9 +394,9 @@ async function choose(key) {
   const id = session?.ids[session.index];
   const q = state.byQuestion.get(id)?.question;
   if (!q?.options.some((option) => option.key === key) || session.finishedAt || session.results[id]) return;
+  if (q.type !== 'multiple') return submitAnswer([key]);
   const previous = session.drafts[id] || [];
-  const selection = q.type === 'multiple' ? previous.includes(key) ? previous.filter((choice) => choice !== key) : [...previous, key] : [key];
-  if (selection === previous || selection.join('') === previous.join('')) return;
+  const selection = previous.includes(key) ? previous.filter((choice) => choice !== key) : [...previous, key];
   await persistSession({ ...session, drafts: { ...session.drafts, [id]: selection } });
   for (const option of main.querySelectorAll('.option')) {
     const selected = selection.includes(option.dataset.choice);
@@ -404,13 +407,13 @@ async function choose(key) {
   if (submit) submit.disabled = !selection.length || Boolean(problems(q).length);
 }
 
-async function submitAnswer() {
+async function submitAnswer(selection) {
   const session = state.session;
   const id = session?.ids[session.index];
   const { question, bank } = state.byQuestion.get(id) ?? {};
   if (!question || session.finishedAt || session.results[id]) return;
   const answer = [...question.answer].sort();
-  const chosen = [...(session.drafts[id] || [])].sort();
+  const chosen = [...(selection ?? session.drafts[id] ?? [])].sort();
   if (!chosen.length || problems(question).length) return;
   const correct = answer.join('') === chosen.join('');
   const drafts = { ...session.drafts };
@@ -418,6 +421,7 @@ async function submitAnswer() {
   await persistSession({ ...session, drafts, results: { ...session.results, [id]: { chosen, answer, correct } } }, { id, bankId: bank.id, correct });
   render();
   document.querySelector('#main-practice-action')?.focus({ preventScroll: true });
+  main.querySelector('#answer-feedback .feedback p')?.scrollIntoView({ block: 'nearest' });
 }
 
 async function jump(index) {
@@ -449,12 +453,80 @@ async function finishRound() {
   main.focus({ preventScroll: true });
 }
 
+function planSetup() {
+  const bankId = state.route.id || '';
+  const plan = state.plans.get(planKey(bankId));
+  const ids = readyIds(state, bankId);
+  if (!ids.length) throw new Error('请先导入或校对题目。');
+  const start = plan?.start ?? localDay();
+  const end = plan?.end ?? addDays(start, Math.min(7, ids.length) - 1);
+  openDialog(plan ? '调整学习计划' : '设置学习计划',
+    '<p>' + esc(activeBank()?.title ?? '全部题库') + ' · ' + tally(ids.length) + ' 题可练习</p>' +
+    '<div class="plan-fields"><label>开始日期<input name="start" type="date" required max="9999-12-31" value="' + start + '"></label>' +
+    '<label>完成日期<input name="end" type="date" required max="9999-12-31" value="' + end + '"></label>' +
+    '<label>练习天数<input name="days" type="number" min="1" step="1" inputmode="numeric" required value="' + dayCount(start, end) + '"></label></div>' +
+    '<p class="plan-preview" aria-live="polite">' + quota(ids.length, dayCount(start, end)) + '</p>' +
+    (plan ? '<p class="muted">按当前可练习的题目重新分配，保留已刷进度。</p>' : ''),
+  async (form) => {
+    const start = form.get('start');
+    const end = form.get('end');
+    if (!dayCount(start, end) || dayCount(start, end) !== Number(form.get('days'))) throw new Error('请检查起止日期和练习天数。');
+    await savePlan(bankId, { start, end, ids }, plan?.rev);
+    await updatePlanView(bankId);
+  }, '保存计划');
+  const form = modal.querySelector('form');
+  const { start: first, end: last, days } = form.elements;
+  form.addEventListener('input', ({ target }) => {
+    if (target === days) last.value = addDays(first.value, days.valueAsNumber - 1);
+    const count = dayCount(first.value, last.value);
+    if (target !== days) days.value = count || '';
+    form.querySelector('.plan-preview').textContent = quota(ids.length, count) || '请选择有效的起止日期，含首尾两天。';
+  });
+}
+
+async function updatePlanView(bankId) {
+  await refresh();
+  publish();
+  closeDialog();
+  go(planLink(bankId));
+}
+
+function clearPlan() {
+  const plan = state.plans.get(planKey(state.route.id));
+  if (!plan) return;
+  openDialog('移除学习计划？', '<p>将清除这份日期安排。题库和做题记录会保留。</p>', async () => {
+    await savePlan(plan.bankId, null, plan.rev);
+    await updatePlanView(plan.bankId);
+  }, '移除计划', 'danger');
+}
+
+async function dailyRound(order) {
+  const bankId = state.route.id || '';
+  const plan = state.plans.get(planKey(bankId));
+  if (!plan) return;
+  const index = selectedDay(plan, state.route.day || localDay());
+  const date = addDays(plan.start, index);
+  const work = dailyWork(plan, index, state);
+  const ids = order === 'pending' ? work.pending : order === 'shuffle' ? shuffled(work.ids) : work.ids;
+  await startRound(ids, { mode: order === 'shuffle' ? 'shuffle' : 'sequence', bankId: bankId || undefined,
+    title: (activeBank()?.title ?? '全部题库') + ' · ' + date.slice(5) + ' 练习', planUrl: planLink(bankId, date) });
+}
+
 function presentBackup() {
   const date = new Date().toLocaleDateString('sv-SE');
   download('题序备份-' + date + '.json', JSON.stringify(backupData(state), null, 2), 'application/json');
 }
 
 const actions = {
+  'set-plan': planSetup,
+  'clear-plan': clearPlan,
+  'plan-practice': dailyRound,
+  'plan-page': (value) => { state.planPage = Number(value); render({ keepFocus: true }); },
+  'shuffle-now': async (bankId) => {
+    const bank = state.banks.find((item) => item.id === bankId);
+    if (bankId && !bank) throw new UpdatedElsewhere();
+    await startRound(shuffled(readyIds(state, bankId)), { mode: 'shuffle', bankId: bank?.id, title: bank?.title ?? '全部题库' });
+  },
   'close-dialog': () => closeDialog(),
   'intake-tab': (value) => { if (!state.intake.running) { state.intake.tab = value; render({ keepFocus: true }); } },
   'choose-files': () => document.querySelector('#file-input')?.click(),
@@ -515,12 +587,17 @@ const actions = {
       state.marks.get(question.id)?.[isWrong ? 'needsReview' : 'favorite'] && !problems(question).length);
     await startRound(picked.map(({ question }) => question.id), { mode: kind, title: isWrong ? '错题重练' : '收藏练习' });
   },
+  'retry-round': async () => {
+    const { ids, mode, bankId, title, planUrl } = state.session;
+    const ready = ids.filter((id) => state.byQuestion.has(id) && !problems(state.byQuestion.get(id).question).length);
+    await startRound(mode === 'shuffle' ? shuffled(ready) : ready, { mode, bankId, title, planUrl });
+  },
   'round-mistakes': async () => {
-    const { ids, results, bankId } = state.session;
-    await startRound(ids.filter((id) => results[id] && !results[id].correct && state.byQuestion.has(id)), { mode: 'mistakes', bankId, title: '本轮错题' });
+    const { ids, results, bankId, planUrl } = state.session;
+    await startRound(ids.filter((id) => results[id] && !results[id].correct && state.byQuestion.has(id)), { mode: 'mistakes', bankId, planUrl, title: '本轮错题' });
   },
   choose,
-  'submit-answer': submitAnswer,
+  'submit-answer': () => submitAnswer(),
   jump: (value) => jump(Number(value)),
   previous: () => jump(state.session.index - 1),
   next: () => state.session.index + 1 === state.session.ids.length ? confirmFinish() : jump(state.session.index + 1),
@@ -613,6 +690,8 @@ document.addEventListener('toggle', (event) => {
 
 document.addEventListener('change', async (event) => {
   const target = event.target;
+  if (target.id === 'plan-scope') go(planLink(target.value));
+  if (target.id === 'plan-date' && target.value && target.validity.valid) go(planLink(state.route.id, target.value));
   if (target.id === 'bank-filter') {
     state.list.filter = target.value;
     state.list.page = 0;
@@ -651,7 +730,7 @@ document.addEventListener('change', async (event) => {
         publish();
         closeDialog();
         render();
-        tell('已恢复 ' + result.importedBanks + ' 个题库、' + result.importedMarks + ' 条记录。');
+        tell('已恢复 ' + result.importedBanks + ' 个题库、' + result.importedMarks + ' 条记录、' + result.importedPlans + ' 个计划。');
       }, '确认恢复');
     });
   }

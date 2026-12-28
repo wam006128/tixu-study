@@ -79,6 +79,7 @@ public final class MainActivity extends Activity {
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setBlockNetworkLoads(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -98,7 +99,7 @@ public final class MainActivity extends Activity {
                 try {
                     String mime = contentType(path);
                     return new WebResourceResponse(mime, mime.startsWith("text/") || mime.endsWith("javascript") ? "UTF-8" : null,
-                        200, "OK", headers(path), getAssets().open("web/" + path.substring(1)));
+                        200, "OK", headers(path), getAssets().open("tixu/web/" + path.substring(1)));
                 } catch (IOException missingAsset) {
                     return missing();
                 }
@@ -124,7 +125,7 @@ public final class MainActivity extends Activity {
                 return true;
             }
         });
-        web.loadUrl(HOME);
+        web.loadUrl(HOME + TiXu.startPage(getIntent()));
     }
 
     private static boolean fromApp(Uri url) {

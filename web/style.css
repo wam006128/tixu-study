@@ -405,3 +405,72 @@ dialog::backdrop { background: #231c15a3; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; }
 }
+
+/* Study dates follow the existing library and practice layout. */
+.plan-strip, .plan-tools, .day-actions, .plan-foot, .plan-picker, .plan-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.plan-strip { margin-top: 14px; color: var(--accent); font-size: 14px; }
+.plan-strip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 48%; }
+.plan-strip strong { margin-left: auto; }
+.plan-strip + .metrics { margin-top: 12px; }
+.plan-scope { display: flex; align-items: center; gap: 10px; white-space: nowrap; max-width: 100%; }
+.plan-scope select { width: min(290px, 58vw); min-width: 0; margin: 0; text-overflow: ellipsis; }
+.heading-actions { max-width: 100%; }
+.schedule { --inset: clamp(13px, 2.1vw, 25px); }
+.plan-fields { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.plan-fields label { min-width: 0; }
+.plan-fields label:last-child { grid-column: 1 / -1; }
+.plan-fields input { min-width: 0; max-width: 100%; }
+.plan-preview { color: var(--accent); font-weight: 650; }
+.plan-head, .day-body { padding: var(--inset); }
+.plan-head, .plan-foot { justify-content: space-between; }
+.plan-head { border-bottom: 1px solid var(--line); }
+.plan-head h2, .day-body h2 { font-size: 20px; line-height: 1.5; }
+.plan-head p, .plan-foot, .day-body h2 small, .day-list small, .day-list li > span {
+  color: var(--muted); font-size: 13px; font-weight: 400;
+}
+.plan-head p { margin-top: 5px; }
+.plan-picker { padding: 16px var(--inset) 12px; }
+.plan-picker input { width: 160px; margin: 0; min-width: 0; }
+.plan-picker .btn:disabled { opacity: .7; }
+.date-ribbon {
+  margin-inline: var(--inset); display: grid; grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column; text-align: center; border-block: 1px solid var(--line);
+}
+.date-ribbon a { display: grid; gap: 2px; font-size: 13px; color: var(--muted); padding: 9px 0 7px; font-variant-numeric: tabular-nums; }
+.date-ribbon strong { font-size: 17px; color: var(--ink); font-weight: 660; }
+.date-ribbon a:hover { background: var(--hover); }
+.date-ribbon [aria-current] { background: var(--accent-soft); color: var(--accent); }
+.date-ribbon [aria-current] strong { color: var(--accent); }
+.date-ribbon small { min-height: 1.5em; }
+.day-body h2 { display: flex; gap: 5px 14px; flex-wrap: wrap; align-items: baseline; }
+.day-actions { margin: 12px 0 16px; }
+.day-list { padding-left: 27px; margin: 0; font-variant-numeric: tabular-nums; }
+.day-list li { padding-block: 10px; border-top: 1px solid var(--line); }
+.day-list li::marker { color: var(--muted); font-size: 13px; }
+.day-list li > div { display: inline-block; vertical-align: top; width: calc(100% - 58px); overflow-wrap: anywhere; }
+.day-list li > span { float: right; }
+.day-list .day-done { background: var(--green-bg); color: var(--green); }
+.plan-foot { margin: 14px 2px; }
+#answer-feedback .feedback p:first-of-type { scroll-margin-bottom: 80px; font-weight: 650; }
+.empty .btn + .btn { margin-left: 6px; }
+@media (max-width: 800px) {
+  .rail-main { flex: 5; }
+  .nav-item { font-size: clamp(10px, 2.9vw, 11px); }
+}
+@media (max-width: 560px) {
+  .schedule { --inset: 12px; }
+  .plan-head h2 { font-size: 17px; }
+  .date-ribbon { margin-inline: 5px; }
+  .date-ribbon a { font-size: 11px; }
+  .date-ribbon strong { font-size: 14px; }
+  .date-ribbon small { font-size: 10px; }
+  .plan-picker { gap: 5px; }
+  .plan-picker input { flex: 1; min-width: 119px; font-size: 13px; padding: 5px; }
+  .plan-picker .btn { font-size: 13px; padding: 8px 6px; }
+  .plan-picker .btn .icon { display: none; }
+  .plan-fields { grid-template-columns: minmax(0, 1fr); }
+  .day-actions .btn { padding-inline: 10px; }
+  .practice-footer > div { justify-content: flex-end; }
+}

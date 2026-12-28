@@ -67,8 +67,11 @@ namespace TiXu
                 core.NewWindowRequested += (_, eventArgs) => eventArgs.Handled = true;
                 core.PermissionRequested += (_, eventArgs) => eventArgs.State = CoreWebView2PermissionState.Deny;
                 core.DownloadStarting += SaveDownload;
-                core.AddWebResourceRequestedFilter("https://" + Host + "/*", CoreWebView2WebResourceContext.All,
-                    CoreWebView2WebResourceRequestSourceKinds.All);
+                foreach (string scheme in new[] { "http", "https" })
+                {
+                    core.AddWebResourceRequestedFilter(scheme + "://*", CoreWebView2WebResourceContext.All,
+                        CoreWebView2WebResourceRequestSourceKinds.All);
+                }
                 core.WebResourceRequested += ServeAsset;
                 core.Navigate(Home);
             }
@@ -97,13 +100,17 @@ namespace TiXu
         private void ServeAsset(object sender, CoreWebView2WebResourceRequestedEventArgs args)
         {
             var environment = web.CoreWebView2.Environment;
+            if (!IsAppUrl(args.Request.Uri) || args.Request.Method != "GET")
+            {
+                args.Response = environment.CreateWebResourceResponse(new MemoryStream(), 403, "Forbidden", "");
+                return;
+            }
             try
             {
                 var url = new Uri(args.Request.Uri);
                 var relative = Uri.UnescapeDataString(url.AbsolutePath.TrimStart('/'));
                 var path = Path.GetFullPath(Path.Combine(webRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
-                if (!IsAppUrl(args.Request.Uri) || args.Request.Method != "GET" ||
-                    !path.StartsWith(webRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+                if (!path.StartsWith(webRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
                 {
                     args.Response = environment.CreateWebResourceResponse(new MemoryStream(), 404, "Not Found", "");
                     return;

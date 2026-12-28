@@ -8,8 +8,8 @@
 
 | 平台 | 安装包 | 运行环境 |
 | --- | --- | --- |
-| Android | TiXu-Android-1.0.1.apk | Android 8.0 或更新版本，使用系统 WebView |
-| Windows | TiXu-Windows-x64-1.0.1-Setup.exe | Windows 10 或 11 x64，使用 .NET Framework 4.8 和 WebView2 Runtime |
+| Android | TiXu-Android-1.1.0.apk | Android 8.0 或更新版本，使用系统 WebView |
+| Windows | TiXu-Windows-x64-1.1.0-Setup.exe | Windows 10 或 11 x64，使用 .NET Framework 4.8 和 WebView2 Runtime |
 
 Windows 如果提示缺少运行时，可从 Microsoft 获取 WebView2。 [WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/)
 
@@ -20,9 +20,31 @@ Windows 如果提示缺少运行时，可从 Microsoft 获取 WebView2。 [WebVi
 - 题干、选项和答案在预览中可校对。重号、缺答案和冲突会标为待校对，补全后可以练习。
 - 可以重练错题或收藏题目。通过「数据备份」导出和恢复 JSON，可在设备间迁移题库和已保存的学习记录。
 
+## 每日练习
+
+在「学习计划」选择全部题库或单个题库，设置开始和完成日期，也可以直接输入天数。每天的分组可以顺序练、随机练或重刷，切换日期能补练和预习。每道题在计划创建后作答一次就计入进度，答错的题同时进入错题本。调整计划会用当前可练习的题目重新排期，保留已刷记录。备份 JSON 包含计划。
+
+单选和判断题点选即判分，答错会显示正确答案和题目自带的解析。多选题选完后点击「提交答案」。
+
+## 在 Android 应用里接入
+
+从同版本发布页下载 TiXu-Study-1.1.0.aar，放入宿主项目的 app/libs 目录。在 app/build.gradle.kts 的 dependencies 中加入以下一行。
+
+```kotlin
+implementation(files("libs/TiXu-Study-1.1.0.aar"))
+```
+
+在宿主 Activity 的菜单点击事件里指定页面。下面一行打开学习计划。
+
+```java
+app.tixu.study.TiXu.open(this, app.tixu.study.TiXu.Page.PLAN);
+```
+
+可选入口为 HOME、LIBRARY、PLAN、IMPORT。最低 Android 8.0。组件自带本地页面、识别模型与非导出的练习 Activity，题库初始为空。返回键可回到宿主。不同应用包名分别保存题库，可用 JSON 手动迁移。组件只接收固定页面枚举，文件由用户在本机选择。宿主与嵌入模块共享宿主进程和权限边界，接入时请遵循最小权限并保护宿主自己的本地数据。
+
 ## 开发
 
-有 Node.js 的 Windows 环境可以双击 `start.cmd` 启动浏览器版。运行 `node --test tests/import.test.mjs` 检查题目识别规则。
+有 Node.js 的 Windows 环境可以双击 `start.cmd` 启动浏览器版。运行 `node --test tests/*.test.mjs` 检查题目识别规则。
 
 Android 构建脚本为 `build/Build-Android.ps1`。依赖 JDK 17、Android SDK 平台 35 和 Build Tools 35.0.0。脚本产出对齐的待签名 APK，使用 Android SDK 的 `apksigner` 完成签名。 [Android apksigner](https://developer.android.com/tools/apksigner)
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.tixu.study">
+    <uses-sdk android:minSdkVersion="26" />
+    <application>
+        <activity android:name="app.tixu.study.MainActivity"
+            android:exported="false"
+            android:label="题序"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:configChanges="keyboardHidden|orientation|screenSize|screenLayout"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>

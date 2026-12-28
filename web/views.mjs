@@ -1,3 +1,4 @@
+import { addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
 import { ACCEPT } from './files.mjs';
 import { problems, TYPES } from './parse.mjs';
 import { stats } from './data.mjs';
@@ -5,7 +6,7 @@ import { action, bankLink, button, empty, esc, heading, historyLink, icon, link,
 
 const menu = [
   ['home', '练习总览', 'home'], ['library', '我的题库', 'books'],
-  ['mistakes', '错题本', 'repeat'], ['favorites', '收藏', 'star']
+  ['plan', '学习计划', 'calendar'], ['mistakes', '错题本', 'repeat'], ['favorites', '收藏', 'star']
 ];
 const delivery = ['backup', '数据备份', 'archive'];
 const brand = `<a href="#home" class="brand"><img src="assets/mark.svg" alt="" width="38" height="38"><span>题序<small>私人题库</small></span></a>`;
@@ -61,10 +62,11 @@ export function home(state) {
   return `${heading('练习总览', when, link('导入题库', '#import', 'plus', 'primary desktop-import'))}
     <section class="hero" aria-label="快速练习">
       <div class="hero-copy"><h2>${esc(title)}</h2><p>${esc(summary)}</p>
-        <div class="hero-actions">${primary}${bank ? link('查看题库', bankLink(bank.id), '', 'hero-nav') : ''}</div>
+        <div class="hero-actions">${primary}${bank ? button('随机刷题', 'shuffle-now', { glyph: 'shuffle', variant: 'hero-nav', disabled: !state.totals.ready }) : ''}${bank ? link('查看题库', bankLink(bank.id), '', 'hero-nav') : ''}</div>
       </div>
       <div class="hero-visual"><img src="assets/study-desk.webp" fetchpriority="high" alt="" width="1000" height="667"></div>
     </section>
+    ${state.plans.size ? todayStrip(state) : ''}
     ${metrics(state)}
     <section class="home-lower">
       <div class="library-panel"><header class="section-head"><h2>我的题库</h2><a href="#library">查看全部 ${icon('arrow')}</a></header>
@@ -134,6 +136,8 @@ export function bankView(bank, state) {
   const meta = tally(bank.questions.length) + ' 题 · ' + tally(counts.ready) + ' 题可练习';
   const choose = (value) => state.list.filter === value ? 'selected' : '';
   return `${heading(bank.title, meta, button('题库管理', 'bank-menu', { value: bank.id, variant: 'secondary' }) +
+    link('学习计划', planLink(bank.id), 'calendar', 'secondary') +
+    button('随机刷题', 'shuffle-now', { value: bank.id, glyph: 'shuffle', variant: 'secondary', disabled: !counts.ready }) +
     button('开始练习', 'configure', { value: bank.id, glyph: 'arrow', variant: 'primary', disabled: !counts.ready }), historyLink('我的题库'))}
     <section class="panel bank-panel">
       <div class="toolbar">
@@ -268,7 +272,7 @@ export function practice(state) {
     <div class="answer-legend"><span><i class="right">${icon('check')}</i>答对</span><span><i class="wrong">${icon('cross')}</i>答错</span><span><i></i>未答</span></div>
     ${button('结束本轮', 'finish-confirm', { variant: 'secondary finish-button' })}</aside>`;
   const top = heading(session.title, session.mode === 'shuffle' ? '随机练习' : session.mode === 'mistakes' ? '错题重练' : session.mode === 'favorites' ? '收藏练习' : '顺序练习',
-    link('退出并保留进度', '#home', '', 'secondary'), historyLink('练习总览', '#home'));
+    link('退出并保留进度', session.planUrl || '#home', '', 'secondary'), historyLink(session.planUrl ? '学习计划' : '练习总览', session.planUrl || '#home'));
   if (!entry) return `${top}<div class="practice-layout">${empty('alert', '原题已移除', '可以跳到本轮的其他题目。', button('下一题', 'next', { glyph: 'arrow', variant: 'primary' }))}${side}</div>`;
 
   const { question } = entry;
@@ -282,7 +286,7 @@ export function practice(state) {
       ${question.topic ? `<span>·　${esc(question.topic)}</span>` : ''}</div>
       <button type="button" class="icon-button star-button ${favorite ? 'selected' : ''}" aria-label="${favorite ? '取消收藏' : '收藏这题'}" aria-pressed="${favorite}" ${action('favorite', id)}>${icon('star')}</button></div>
     <h2 tabindex="-1" id="question-title">${esc(question.stem)}</h2>
-    ${multiple ? '<p class="multi-hint">可选多项，选完后统一提交</p>' : ''}
+    ${result ? '' : '<p class="multi-hint">' + (multiple ? '可选多项，选完后统一提交' : '点选即判分') + '</p>'}
     <div class="options" role="group" aria-label="答案选项">
       ${question.options.map((option) => {
         const picked = chosen.includes(option.key);
@@ -298,8 +302,8 @@ export function practice(state) {
         ${question.explanation ? `<p class="explanation">${esc(question.explanation)}</p>` : ''}</div>` : ''}</div>
     <footer class="practice-footer">${button('上一题', 'previous', { glyph: 'back', variant: 'secondary', disabled: session.index === 0 })}
       <div>${result ? button(session.index === total - 1 ? '查看本轮结果' : '下一题', 'next', { glyph: 'arrow', variant: 'primary', more: 'id="main-practice-action"' })
-        : button('跳过', 'next', { variant: 'quiet' }) + button('提交答案', 'submit-answer', { glyph: 'check', variant: 'primary', disabled: !chosen.length || Boolean(problems(question).length), more: 'id="main-practice-action"' })}</div></footer>
-  </section>${side}</div><p class="keyboard-note">键盘 A–H 选项 · Enter 提交或进入下一题</p>`;
+        : button('跳过', 'next', { variant: 'quiet' }) + (multiple ? button('提交答案', 'submit-answer', { glyph: 'check', variant: 'primary', disabled: !chosen.length || Boolean(problems(question).length), more: 'id="main-practice-action"' }) : '')}</div></footer>
+  </section>${side}</div><p class="keyboard-note">键盘 A–H 选项 · Enter ${multiple && !result ? '提交多选答案' : '进入下一题'}</p>`;
 }
 
 function summary(state) {
@@ -314,7 +318,9 @@ function summary(state) {
         <div><dt>答对</dt><dd>${right}<small>题</small></dd></div>
         <div><dt>答错</dt><dd>${wrong}<small>题</small></dd></div>
         <div><dt>未作答</dt><dd>${session.ids.length - results.length}<small>题</small></dd></div></dl>
-      <div class="summary-actions">${button('重练本轮错题', 'round-mistakes', { glyph: 'repeat', variant: 'primary', disabled: !wrong })}
+      <div class="summary-actions">${session.planUrl ? link('返回学习计划', session.planUrl, 'calendar', 'secondary') : ''}
+        ${button('再刷一遍', 'retry-round', { glyph: 'repeat', variant: 'secondary' })}
+        ${button('重练本轮错题', 'round-mistakes', { glyph: 'repeat', variant: 'primary', disabled: !wrong })}
         ${session.bankId ? link('查看题库', bankLink(session.bankId), 'books', 'secondary') : link('我的题库', '#library', 'books', 'secondary')}</div>
     </section>`;
 }
@@ -322,9 +328,107 @@ function summary(state) {
 export function backup(state) {
   return `${heading('数据备份', '导出题库和做题记录，或将备份合并到当前浏览器。')}
     <div class="library-grid"><section class="panel backup-card"><div class="bank-icon">${icon('download')}</div><h2>导出备份</h2>
-      <p>包含 ${tally(state.banks.length)} 个题库、正确率记录、错题和收藏。</p>
+      <p>包含 ${tally(state.banks.length)} 个题库、学习计划、正确率记录、错题和收藏。</p>
       ${button('下载备份 JSON', 'export-backup', { glyph: 'download', variant: 'primary' })}</section>
     <section class="panel backup-card"><div class="bank-icon">${icon('archive')}</div><h2>恢复备份</h2>
-      <p>补回缺失的题库和已有题目的缺失记录。</p><input type="file" id="backup-file" accept=".json" hidden>
+      <p>合并缺失的题库、学习计划和练习记录。</p><input type="file" id="backup-file" accept=".json" hidden>
       ${button('选择备份文件', 'read-backup', { glyph: 'upload', variant: 'secondary' })}</section></div>`;
 }
+
+function todayStrip(state) {
+  const today = localDay();
+  const plans = [...state.plans.values()];
+  const plan = plans.find((row) => row.start <= today && today <= row.end) ?? plans[0];
+  const work = dailyWork(plan, selectedDay(plan, today), state);
+  const label = today < plan.start ? plan.start + ' 开始' : today > plan.end ? '查看往期练习'
+    : '今天已刷 ' + work.done + ' / ' + work.ids.length + ' 题';
+  const bank = state.banks.find((item) => item.id === plan.bankId);
+  return `<a href="${planLink(plan.bankId)}" class="plan-strip">${icon('calendar')}<span>${esc(bank?.title ?? '全部题库')}</span>
+    <strong>${esc(label)}</strong>${icon('arrow')}</a>`;
+}
+
+function planEntries(state, work, plan) {
+  const page = Math.min(state.planPage ?? 0, Math.floor((work.ids.length - 1) / 10));
+  return `<ol class="day-list" start="${page * 10 + 1}">${work.ids.slice(page * 10, page * 10 + 10).map((id) => {
+    const { bank, question } = state.byQuestion.get(id);
+    const done = state.marks.get(id)?.lastAt >= plan.createdAt;
+    return `<li><div><small>${esc(bank.title)} · ${esc(TYPES[question.type])}</small>
+      <p>${esc(question.stem)}</p></div><span>${done ? tag('已刷', 'day-done') : '未刷'}</span></li>`;
+  }).join('')}</ol>${paginate(page, work.ids.length, 10, 'plan-page')}`;
+}
+
+function dateRibbon(plan, state, index, days, today) {
+  const first = Math.max(0, Math.min(index - 3, days - 7));
+  return Array.from({ length: Math.min(days, 7) }, (_, offset) => {
+    const at = first + offset;
+    const date = addDays(plan.start, at);
+    const work = dailyWork(plan, at, state);
+    return `<a href="${planLink(plan.bankId, date)}" ${index === at ? 'aria-current="date"' : ''} aria-label="${date}，已刷 ${work.done} / ${work.ids.length} 题">
+      <span>${date === today ? '今天' : date.slice(5).replace('-', '/')}</span>
+      <strong>${work.ids.length ? work.ids.length + ' 题' : '休息'}</strong>
+      <small>${work.ids.length && !work.pending.length ? '已刷完' : work.done ? '已刷 ' + work.done : ''}</small></a>`;
+  }).join('');
+}
+
+function dayActions(state, plan, date, work) {
+  const resume = state.session?.planUrl === planLink(plan.bankId, date) && !state.session.finishedAt;
+  const partial = work.done && work.pending.length;
+  return `<div class="day-actions">
+    ${resume ? link('继续当天练习', '#practice', 'arrow', 'primary') : ''}
+    ${!resume && partial ? button('练剩下的 ' + work.pending.length + ' 题', 'plan-practice', { value: 'pending', variant: 'primary' }) : ''}
+    ${button(work.done === work.ids.length ? '再刷一遍' : '顺序刷题', 'plan-practice', { value: 'sequence', variant: resume || partial ? 'secondary' : 'primary' })}
+    ${button('随机刷题', 'plan-practice', { value: 'shuffle', glyph: 'shuffle', variant: 'secondary' })}</div>`;
+}
+
+export function schedule(state) {
+  const bankId = state.route.id || '';
+  const bank = state.banks.find((row) => row.id === bankId);
+  const total = bank ? bankStats(bank, state).ready : state.totals.ready;
+  const plan = state.plans.get(planKey(bankId));
+  const scope = (id, title) => `<option value="${esc(id)}" ${id === bankId ? 'selected' : ''}>${esc(title)}${state.plans.has(planKey(id)) ? ' · 已排期' : ''}</option>`;
+  const head = heading('学习计划', tally(total) + ' 题可练习',
+    '<label class="plan-scope">计划范围<select id="plan-scope">' + scope('', '全部题库') +
+    state.banks.map((row) => scope(row.id, row.title)).join('') + '</select></label>',
+    bank ? historyLink(bank.title, bankLink(bank.id)) : '');
+  if (bankId && !bank) return empty('books', '这个题库已移除', '可以切换到总计划。', link('全部题库', '#plan', 'calendar', 'primary'));
+  if (!total) return head + empty('books', '暂时没有可练习的题目', '导入题目或补全选项和答案后，就能安排每日练习。',
+    bank ? link('去校对', bankLink(bank.id), 'book', 'primary') : link('导入题库', '#import', 'upload', 'primary'));
+  const shuffle = button(bank ? '全库随机刷题' : '全部题库随机刷题', 'shuffle-now', { value: bankId, glyph: 'shuffle', variant: 'secondary' });
+  if (!plan) {
+    return head + empty('calendar', '想在哪天刷完？', '选好起止日期，把 ' + tally(total) + ' 道题均分到每天。每天分到的题可以反复练习。',
+      button('设置学习计划', 'set-plan', { variant: 'primary' }) + shuffle);
+  }
+  const today = localDay();
+  const days = dayCount(plan.start, plan.end);
+  const index = selectedDay(plan, state.route.day || today);
+  const date = addDays(plan.start, index);
+  const work = dailyWork(plan, index, state);
+  const assigned = new Set(plan.ids);
+  const ready = readyIds(state, bankId);
+  const count = ready.filter((id) => assigned.has(id)).length;
+  const done = ready.filter((id) => assigned.has(id) && state.marks.get(id)?.lastAt >= plan.createdAt).length;
+  const title = date === today ? '今日练习' : new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', month:'long', day:'numeric', weekday:'short' }).format(new Date(date));
+  const controls = (day, label, glyph) => day >= 0 && day < days
+    ? link(label, planLink(bankId, addDays(plan.start, day)), glyph, 'secondary')
+    : button(label, 'none', { glyph, variant: 'secondary', disabled: true });
+  const difference = count !== ready.length || count !== plan.ids.length;
+  return `${head}
+    <section class="panel schedule">
+      <header class="plan-head"><div><h2>${plan.start.replaceAll('-', '.')} 至 ${plan.end.replaceAll('-', '.')}</h2>
+        <p>${days} 天 · ${quota(plan.ids.length, days)} · 已刷 ${tally(done)} / ${tally(count)} 题</p></div>
+        <div class="plan-tools">${button('调整计划', 'set-plan', { variant: 'secondary' })}${button('移除计划', 'clear-plan', { variant: 'quiet' })}</div></header>
+      ${difference ? '<p class="notice">可练题目有变化。调整计划后会重新分配现有题目。</p>' : ''}
+      <div class="plan-picker">${controls(index - 1, '前一天', 'back')}
+        <input id="plan-date" type="date" min="${plan.start}" max="${plan.end}" value="${date}" aria-label="查看日期">
+        ${controls(index + 1, '后一天', 'arrow')}
+        ${date !== today && today >= plan.start && today <= plan.end ? link('回到今天',planLink(bankId),'','quiet') : ''}
+      </div>
+      <nav class="date-ribbon" aria-label="每日题量">${dateRibbon(plan, state, index, days, today)}</nav>
+      <div class="day-body"><h2>${title}<small>第 ${index + 1} 天 · 已刷 ${work.done} / ${work.ids.length} 题</small></h2>
+        ${work.ids.length ? dayActions(state, plan, date, work) + planEntries(state, work, plan)
+          : '<p class="muted">这天没有新题，可以换个日期复习。</p>'}
+      </div>
+    </section>
+    <div class="plan-foot"><p>计划建立后，每题作答一次就计入进度。重复刷题只增加练习次数。</p>${shuffle}</div>`;
+}
+
