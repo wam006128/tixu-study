@@ -474,3 +474,55 @@ dialog::backdrop { background: #231c15a3; }
   .day-actions .btn { padding-inline: 10px; }
   .practice-footer > div { justify-content: flex-end; }
 }
+
+.modes {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  background:var(--paper);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  margin:18px 0;
+  overflow:hidden;
+}
+.mode-choice {
+  display:flex;
+  align-items:center;
+  gap:14px;
+  padding:22px 20px;
+  font:inherit;
+  font-size:17px;
+  font-weight:700;
+  color:var(--ink);
+  background:transparent;
+  border:0;
+  min-width:0;
+  text-align:left;
+  cursor:pointer;
+  transition:background var(--fast);
+}
+.mode-choice + .mode-choice { border-inline-start:1px solid var(--line); }
+.mode-choice:hover,.mode-choice:focus-visible { background:var(--accent-soft); outline-offset:-3px; }
+.mode-choice .icon:first-child { color:var(--accent); width:24px;height:24px; }
+.mode-choice .icon:last-child { margin-left:auto; color:var(--muted); }
+.mode-choice small { display:block; margin-top:5px; font-weight:400; color:var(--muted);font-size:13px; }
+.file-line { display:flex; flex-wrap:wrap; align-items:center; width:100%; gap:8px; border-top:1px solid var(--line); padding-top:12px; }
+.file-line span:first-child { overflow-wrap:anywhere;flex:1 1 140px; }
+.dialog-body input[type=checkbox] { width:18px; min-height:18px; height:18px; vertical-align:middle; accent-color:var(--accent); }
+@media(max-width:860px){
+  .mode-choice { gap:8px; padding:17px 12px; font-size:15px; }
+  .mode-choice .icon:last-child {display:none;}
+}
+@media(max-width:620px){
+  .hero {grid-template-columns:minmax(0,1fr) 32%; min-height:145px;}
+  .hero-copy {padding:17px 13px;}
+  .hero h2 {font-size:19px;line-height:1.4;overflow-wrap:anywhere;}
+  .hero-visual {min-height:0;}
+  .modes {margin:14px 0;}
+  .mode-choice {text-align:center; flex-direction:column; padding:17px 2px; font-size:15px;}
+  .mode-choice small {font-size:11px;line-height:1.5;}
+  .mode-choice .icon:first-child {width:23px;height:23px;}
+  .file-line span:first-child {flex-basis:100%;}
+}
+
+.remaining-tools { display:flex; margin:10px 0; justify-content:flex-end; }
+.hero-copy h2 { overflow-wrap:anywhere; }

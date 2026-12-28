@@ -8,10 +8,19 @@
 
 | 平台 | 安装包 | 运行环境 |
 | --- | --- | --- |
-| Android | TiXu-Android-1.1.0.apk | Android 8.0 或更新版本，使用系统 WebView |
-| Windows | TiXu-Windows-x64-1.1.0-Setup.exe | Windows 10 或 11 x64，使用 .NET Framework 4.8 和 WebView2 Runtime |
+| Android | TiXu-Android-1.2.0.apk | Android 8.0 或更新版本，使用系统 WebView |
+| Windows | TiXu-Windows-x64-1.2.0-Setup.exe | Windows 10 或 11 x64，使用 .NET Framework 4.8 和 WebView2 Runtime |
 
 Windows 如果提示缺少运行时，可从 Microsoft 获取 WebView2。 [WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/)
+
+## 1.2.0 新功能
+
+- 在「管理与分享」里选择 JSON 题库、纯文本版或本机原文件。安卓从系统分享面板选择支持对应格式的应用，Windows 保存后可选择将文件复制到剪贴板。
+
+- 在总览或题库页切换顺序、随机、日程三种模式，各自保留题序、当前题、答题和草稿。共用错题本和收藏。
+- 日程允许提前练习。按剩余题数和可用天数调整分配，平均每天少于 5 题时可调整截止日期并选择下一轮。
+- 在题库管理中保存或分享 JSON，也能取回本版新导入的原件。原件包含文件本身的全部内容，只保存在设备内，删除题库时同步移除。JSON 备份用于迁移题目与学习记录，原件需单独保存。
+- Android 通过系统分享面板发送给支持文件的应用。Windows 可在保存后复制文件，粘贴到支持文件的聊天窗口。
 
 ## 使用
 
@@ -28,10 +37,10 @@ Windows 如果提示缺少运行时，可从 Microsoft 获取 WebView2。 [WebVi
 
 ## 在 Android 应用里接入
 
-从同版本发布页下载 TiXu-Study-1.1.0.aar，放入宿主项目的 app/libs 目录。在 app/build.gradle.kts 的 dependencies 中加入以下一行。
+从同版本发布页下载 TiXu-Study-1.2.0.aar，放入宿主项目的 app/libs 目录。在 app/build.gradle.kts 的 dependencies 中加入以下一行。
 
 ```kotlin
-implementation(files("libs/TiXu-Study-1.1.0.aar"))
+implementation(files("libs/TiXu-Study-1.2.0.aar"))
 ```
 
 在宿主 Activity 的菜单点击事件里指定页面。下面一行打开学习计划。

@@ -43,7 +43,7 @@ public final class MainActivity extends Activity {
 
     private WebView web;
     private ValueCallback<Uri[]> chosenFiles;
-    private String exportText;
+    private byte[] exportText;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -186,7 +186,7 @@ public final class MainActivity extends Activity {
             callback.onReceiveValue(uris.isEmpty() ? null : uris.toArray(new Uri[0]));
         }
         if (request == SAVE_FILE) {
-            String body = exportText;
+            byte[] body = exportText;
             exportText = null;
             Uri destination = data == null ? null : data.getData();
             if (result == RESULT_OK && body != null && destination != null && "content".equals(destination.getScheme())) {
@@ -199,9 +199,9 @@ public final class MainActivity extends Activity {
         if (uri != null && "content".equals(uri.getScheme())) list.add(uri);
     }
 
-    private void writeExport(Uri destination, String body) {
+    private void writeExport(Uri destination, byte[] bytes) {
         try {
-            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+
             if (bytes.length > MAX_EXPORT) throw new IOException("Export size exceeded");
             try (OutputStream stream = getContentResolver().openOutputStream(destination, "wt")) {
                 if (stream == null) throw new IOException("Missing document output");
@@ -223,9 +223,48 @@ public final class MainActivity extends Activity {
             if (text == null || text.length() > MAX_EXPORT ||
                 !("application/json".equals(mime) || "text/csv".equals(mime))) return;
             String name = fileName == null ? "tixu-export" : fileName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "-");
+            export(name, text.getBytes(StandardCharsets.UTF_8), mime);
+        }
+
+        @JavascriptInterface
+        public void writeFile(String fileName, String base64, boolean share) {
+            if (fileName == null || base64 == null || base64.length() > MAX_EXPORT * 2) return;
+            String name = new java.io.File(fileName).getName().replace('/', '-').replace((char)92, '-');
+            if (name.isEmpty() || name.equals(".") || name.equals("..")) return;
+            byte[] bytes;
+            try { bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT); }
+            catch (IllegalArgumentException badData) { return; }
+            if (bytes.length > MAX_EXPORT) {
+                runOnUiThread(() -> toast("文件过大，请分批导出题库。"));
+                return;
+            }
+            String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT));
+            if (mime == null) mime = "application/octet-stream";
+            if (!share) {
+                export(name, bytes, mime);
+                return;
+            }
+            final String type = mime;
+            try {
+                Uri uri = ShareProvider.prepare(MainActivity.this, name, bytes);
+                runOnUiThread(() -> {
+                    Intent intent = new Intent(Intent.ACTION_SEND).setType(type);
+                    intent.putExtra(Intent.EXTRA_STREAM, uri);
+                    intent.setClipData(ClipData.newRawUri(name, uri));
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try { startActivity(Intent.createChooser(intent, "分享文件")); }
+                    catch (RuntimeException unavailable) { toast("请先保存文件，再从聊天应用中选择。"); }
+                });
+            } catch (IOException error) {
+                runOnUiThread(() -> toast("准备分享失败，请检查可用空间。"));
+            }
+        }
+
+        private void export(String name, byte[] bytes, String mime) {
             runOnUiThread(() -> {
                 if (exportText != null || isFinishing()) return;
-                exportText = text;
+                exportText = bytes;
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType(mime);

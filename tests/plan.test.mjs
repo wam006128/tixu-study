@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, assignment, dayCount, dailyWork, localDay, planKey, quota, readyIds, selectedDay } from '../web/plan.mjs';
+import { remainingPlan, addDays, assignment, dayCount, dailyWork, localDay, planKey, quota, readyIds, selectedDay } from '../web/plan.mjs';
 
 test('按日历天分配，含起止日期，跨月和闰日不丢题', () => {
   const plan = { start: '2028-02-27', end: '2028-03-04', ids: Array.from({ length:183 }, (_, n) => n) };
@@ -44,4 +44,21 @@ test('总计划与各题库独立，重复练习不重复计算，待校对和�
   assert.deepEqual(dailyWork(plan,0,state),{ids:['q1','q2'],pending:['q2'],done:1});
   state.marks.get('q2').lastAt = 18;
   assert.equal(dailyWork(plan,0,state).done,2);
+});
+
+test('日程只统计本轮提交，提前练和漏刷后按剩余天数重排', () => {
+  const question = { type:'single', stem:'测试题', options:[{key:'A',text:'甲'},{key:'B',text:'乙'}], answer:['B'] };
+  const ids = Array.from({length:12},(_,i) => 'q'+i);
+  const bank = {id:'a'};
+  const state = { byQuestion:new Map(ids.map(id => [id,{bank,question}])), marks:new Map([['q6',{lastAt:50}]]) };
+  const plan = { bankId:'a', start:'2026-12-20', end:'2026-12-23', ids, createdAt:10, done:['q0','q4'] };
+  const left = remainingPlan(plan,state,'2026-12-22');
+  assert.equal(left.days,2);
+  assert.equal(left.ids.length,10);
+  assert.ok(left.ids.includes('q6'));
+  const next = {...plan,anchor:left.start,ids:left.ids,history:{q0:plan.start,q4:plan.start}};
+  assert.equal(dailyWork(next,0,state).done,2);
+  assert.equal(dailyWork(next,2,state).ids.length,5);
+  assert.equal(dailyWork(next,3,state).ids.length,5);
+  assert.equal(remainingPlan(next,state,'2026-12-25').days,1);
 });

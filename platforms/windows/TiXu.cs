@@ -168,11 +168,38 @@ namespace TiXu
                     string filename = Path.GetFileName(args.ResultFilePath);
                     using (var picker = new SaveFileDialog())
                     {
-                        picker.FileName = filename;
-                        picker.Filter = Path.GetExtension(filename).Equals(".csv", StringComparison.OrdinalIgnoreCase)
-                            ? "CSV 表格 (*.csv)|*.csv" : "JSON 文件 (*.json)|*.json";
+                        picker.FileName = filename.StartsWith("TiXu-Share-", StringComparison.OrdinalIgnoreCase) ? filename.Substring("TiXu-Share-".Length) : filename;
+                        picker.Filter = "全部文件 (*.*)|*.*";
                         args.Handled = true;
-                        if (picker.ShowDialog(this) == DialogResult.OK) args.ResultFilePath = picker.FileName;
+                        if (picker.ShowDialog(this) == DialogResult.OK)
+                        {
+                            args.ResultFilePath = picker.FileName;
+                            if (filename.StartsWith("TiXu-Share-", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var operation = args.DownloadOperation;
+                                var target = picker.FileName;
+                                operation.StateChanged += (origin, change) =>
+                                {
+                                    if (operation.State != CoreWebView2DownloadState.Completed) return;
+                                    BeginInvoke(new Action(() =>
+                                    {
+                                        try
+                                        {
+                                            var files = new System.Collections.Specialized.StringCollection();
+                                            files.Add(target);
+                                            if (MessageBox.Show(this, "将刚保存的文件复制到剪贴板以便分享？", "分享题库",
+                                                MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+                                            Clipboard.SetFileDropList(files);
+                                            MessageBox.Show(this, "已复制文件。在 QQ、微信等聊天窗口按 Ctrl+V 粘贴。", "分享题库");
+                                        }
+                                        catch (System.Runtime.InteropServices.ExternalException)
+                                        {
+                                            MessageBox.Show(this, "已保存文件，可从保存位置拖入聊天窗口。", "分享题库");
+                                        }
+                                    }));
+                                };
+                            }
+                        }
                         else args.Cancel = true;
                     }
                 }

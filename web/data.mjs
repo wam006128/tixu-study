@@ -1,6 +1,6 @@
 import { fingerprint, normalizeQuestion, problems, MAX_QUESTIONS } from './parse.mjs';
 
-import { dayCount, planKey } from './plan.mjs';
+import { localDay, dayCount, planKey } from './plan.mjs';
 
 const databaseName = 'tixu-local';
 const bundledBankUrl = null;
@@ -61,14 +61,23 @@ export async function initialize() {
   });
 }
 
+export function slot(row) {
+  if (row.planUrl) return planKey(row.bankId);
+  return ['sequence','shuffle'].includes(row.mode) ? row.mode : 'review';
+}
+
 export function load() {
   return transaction(['banks', 'marks', 'session', 'settings'], 'readonly', async ({ banks, marks, session, settings }) => {
-    const [bankRows, markRows, current, configs] = await Promise.all([
-      read(banks.getAll()), read(marks.getAll()), read(session.get('current')), read(settings.getAll())
+    const [bankRows, markRows, rounds, configs] = await Promise.all([
+      read(banks.getAll()), read(marks.getAll()), read(session.getAll()), read(settings.getAll(IDBKeyRange.bound('plan:', 'plan:\uffff')))
     ]);
     bankRows.sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh-CN'));
     const plans = new Map(configs.filter((row) => row.id.startsWith('plan:')).map((row) => [row.id, row]));
-    return { plans, banks: bankRows, marks: new Map(markRows.map((mark) => [mark.id, mark])), session: current ?? null };
+    const sessions = new Map(rounds.map(row => [slot(row), row]));
+    const current = rounds.sort((a,b) => (b.touched ?? b.startedAt) - (a.touched ?? a.startedAt))[0];
+    const byId = new Map(markRows.map(row => [row.id,row]));
+    for (const plan of plans.values()) plan.done ??= plan.ids.filter(id => byId.get(id)?.lastAt >= plan.createdAt);
+    return { sessions, plans, banks: bankRows, marks:byId, session: current ?? null };
   });
 }
 
@@ -84,16 +93,26 @@ export function savePlan(bankId, schedule, expected) {
     const { start, end, ids } = schedule;
     if (!dayCount(start, end)) throw new Error('完成日期应在开始当天或之后。');
     if (!ids.length) throw new Error('请先补全题目和答案。');
-    settings.put({ id, bankId, start, end, ids, createdAt: current?.createdAt ?? Date.now(), rev: newId() });
+    settings.put({ id, bankId, start, end, ids, done: schedule.done ?? current?.done ?? [], auto: schedule.auto ?? current?.auto ?? false,
+      history:schedule.history ?? {}, decisionDay:schedule.decisionDay, anchor: schedule.anchor ?? start, createdAt: schedule.restart ? Date.now() : current?.createdAt ?? Date.now(), rev: newId() });
   });
 }
 
-export function saveBank(bank, expected) {
-  return transaction(['banks'], 'readwrite', async ({ banks }) => {
+export function sourceFile(id) {
+  return transaction(['settings'],'readonly',async ({settings}) => (await read(settings.get(id)))?.file);
+}
+
+export function saveBank(bank, expected, files = []) {
+  return transaction(['banks','settings'], 'readwrite', async ({ banks,settings }) => {
     const existing = await read(banks.get(bank.id));
     if (existing?.rev !== expected) throw new UpdatedElsewhere();
     if (bank.questions.length > MAX_QUESTIONS) throw new Error('一个题库最多保存 10,000 题。');
-    const saved = { ...bank, updatedAt: Date.now(), rev: newId() };
+    const saved = { ...bank, files:[...(bank.files ?? [])], updatedAt: Date.now(), rev: newId() };
+    for (const file of files) {
+      const id = 'file:' + newId();
+      (saved.files ??= []).push({id,name:file.name});
+      settings.put({id,file});
+    }
     banks.put(saved);
     return saved;
   });
@@ -101,31 +120,34 @@ export function saveBank(bank, expected) {
 
 export function removeBank(bank) {
   return transaction(['banks', 'marks', 'session', 'settings'], 'readwrite', async ({ banks, marks, session, settings }) => {
-    const [existing, current] = await Promise.all([read(banks.get(bank.id)), read(session.get('current'))]);
+    const [existing, rounds] = await Promise.all([read(banks.get(bank.id)), read(session.getAll())]);
     if (existing?.rev !== bank.rev) throw new UpdatedElsewhere();
+    for (const file of existing.files ?? []) settings.delete(file.id);
     banks.delete(bank.id);
     settings.delete(planKey(bank.id));
     const overall = await read(settings.get(planKey()));
     if (overall) {
       const deleted = new Set(bank.questions.map((q) => q.id));
       const ids = overall.ids.filter((id) => !deleted.has(id));
-      if (!ids.length) settings.delete(overall.id);
-      else if (ids.length !== overall.ids.length) settings.put({ ...overall, ids, rev: newId() });
+      if (!ids.length && !overall.done?.some(q => !deleted.has(q))) settings.delete(overall.id);
+      else settings.put({ ...overall, ids, done:overall.done?.filter(id => !deleted.has(id)),
+        history:Object.fromEntries(Object.entries(overall.history ?? {}).filter(([id]) => !deleted.has(id))), rev:newId() });
     }
     for (const question of existing.questions) marks.delete(question.id);
-    if (!current) return;
+    for (const current of rounds) {
     const removed = new Set(existing.questions.map((question) => question.id));
     const ids = current.ids.filter((id) => !removed.has(id));
-    if (ids.length === current.ids.length) return;
+    if (ids.length === current.ids.length) continue;
     if (ids.length === 0) {
-      session.delete('current');
-      return;
+      session.delete(current.id);
+      continue;
     }
     const previous = ids.indexOf(current.ids[current.index]);
     const remaining = (entries) => Object.fromEntries(Object.entries(entries).filter(([id]) => !removed.has(id)));
     session.put({ ...current, ids, bankId: current.bankId === bank.id ? undefined : current.bankId, rev: newId(),
       index: previous >= 0 ? previous : Math.min(current.index, ids.length - 1),
       results: remaining(current.results), drafts: remaining(current.drafts) });
+    }
   });
 }
 
@@ -141,12 +163,14 @@ export function toggleFavorite(id, bankId) {
 }
 
 export function saveSession(next, expected, grade) {
-  return transaction(['session', 'marks', 'banks'], 'readwrite', async ({ session, marks, banks }) => {
-    const existing = await read(session.get('current'));
+  return transaction(['session', 'marks', 'banks', 'settings'], 'readwrite', async ({ session, marks, banks, settings }) => {
+    const key = slot(next);
+    const existing = await read(session.get(next.id ?? key));
     if (existing?.rev !== expected) throw new UpdatedElsewhere();
-    const saved = { ...next, id: 'current', rev: newId() };
+    const saved = { ...next, id: key, touched: Date.now(), rev: newId() };
+    if (existing && existing.id !== key) session.delete(existing.id);
     session.put(saved);
-    let mark;
+    let mark, plan;
     if (grade) {
       const [bank, previous] = await Promise.all([read(banks.get(grade.bankId)), read(marks.get(grade.id))]);
       if (!bank?.questions.some((question) => question.id === grade.id)) throw new UpdatedElsewhere();
@@ -156,8 +180,17 @@ export function saveSession(next, expected, grade) {
       mark.needsReview = !grade.correct;
       mark.lastAt = Date.now();
       marks.put(mark);
+      if (saved.planUrl) {
+        plan = await read(settings.get(key));
+        if (plan && plan.createdAt === saved.epoch && plan.ids.includes(grade.id) && !(plan.done ??= []).includes(grade.id)) {
+          plan.done.push(grade.id);
+          (plan.history ??= {})[grade.id] = localDay();
+          plan.rev = newId();
+          settings.put(plan);
+        }
+      }
     }
-    return { session: saved, mark };
+    return { session: saved, mark, plan };
   });
 }
 
@@ -166,8 +199,8 @@ export function backupData(workspace) {
     format: 'tixu-backup', version: 1, exportedAt: new Date().toISOString(),
     banks: workspace.banks.map(({ id, title, source, createdAt, questions }) => ({ id, title, source, createdAt, questions })),
     marks: [...workspace.marks.values()],
-    plans: Array.from(workspace.plans.values(), ({ bankId, start, end, ids, createdAt }) =>
-      ({ bankId, start, end, ids, createdAt }))
+    plans: Array.from(workspace.plans.values(), ({ bankId, start, end, ids, createdAt, done, auto, anchor, history }) =>
+      ({ bankId, start, end, ids, createdAt, done, auto, anchor, history }))
   };
 }
 
@@ -242,7 +275,10 @@ export function mergeBackup(value) {
       }
       if (!ids.size) continue;
       const createdAt = Number.isSafeInteger(plan.createdAt) && plan.createdAt > 0 ? plan.createdAt : Date.now();
-      settings.put({ id, bankId: plan.bankId, ids: [...ids], start: plan.start, end: plan.end, createdAt, rev: newId() });
+      settings.put({ id, bankId: plan.bankId, ids: [...ids], start: plan.start, end: plan.end, createdAt,
+        done: Array.isArray(plan.done) ? [...new Set(plan.done.map(q => restored.get(q)).filter(q => q && (!plan.bankId || owners.get(q) === plan.bankId)))] : undefined,
+        history: Object.fromEntries(Object.entries(plan.history ?? {}).filter(([q,date]) => restored.has(q) && dayCount(plan.start,date) && dayCount(date,plan.end)).map(([q,date]) => [restored.get(q),date])),
+        auto: plan.auto === true, anchor: dayCount(plan.anchor, plan.end) ? plan.anchor : plan.start, rev: newId() });
       occupied.add(id);
       importedPlans += 1;
     }

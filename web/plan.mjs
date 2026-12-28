@@ -37,6 +37,11 @@ export function quota(total, days) {
 }
 
 export function assignment(plan, index) {
+  if (plan.anchor && plan.anchor !== plan.start) {
+    const offset = dayCount(plan.start, plan.anchor) - 1;
+    if (index < offset) return [];
+    return assignment({ start: plan.anchor, end: plan.end, ids: plan.ids }, index - offset);
+  }
   const days = dayCount(plan.start, plan.end);
   if (!Number.isInteger(index) || index < 0 || index >= days) return [];
   const size = Math.floor(plan.ids.length / days);
@@ -59,10 +64,41 @@ export function readyIds(state, bankId) {
 }
 
 export function dailyWork(plan, index, state) {
-  const ids = assignment(plan, index).filter((id) => {
+  const assigned = assignment(plan,index);
+  if (plan.history && index >= 0 && index < dayCount(plan.start,plan.end)) {
+    if (!state.historyIndex) state.historyIndex = new WeakMap();
+    if (!state.historyIndex.has(plan)) {
+      const dates = new Map();
+      const queued = new Set(plan.ids);
+      for (const [id,day] of Object.entries(plan.history)) {
+        if (queued.has(id)) continue;
+        if (!dates.has(day)) dates.set(day,[]);
+        dates.get(day).push(id);
+      }
+      state.historyIndex.set(plan,dates);
+    }
+    assigned.unshift(...(state.historyIndex.get(plan).get(addDays(plan.start,index)) ?? []));
+  }
+  const ids = assigned.filter((id) => {
     const entry = state.byQuestion.get(id);
     return entry && (!plan.bankId || entry.bank.id === plan.bankId) && !problems(entry.question).length;
   });
-  const pending = ids.filter((id) => !(state.marks.get(id)?.lastAt >= plan.createdAt));
+  const pending = ids.filter((id) => !completed(plan, id, state));
   return { ids, pending, done: ids.length - pending.length };
+}
+
+export function completed(plan, id, state) {
+  if (!plan.done) return state.marks.get(id)?.lastAt >= plan.createdAt;
+  state.completion ??= new WeakMap();
+  const cached = state.completion.get(plan);
+  if (!cached || cached.size !== plan.done.length) state.completion.set(plan, new Set(plan.done));
+  return state.completion.get(plan).has(id);
+}
+
+export function remainingPlan(plan, state, today = localDay()) {
+  const ready = new Set(readyIds(state, plan.bankId));
+  const ids = plan.ids.filter(id => ready.has(id) && !completed(plan,id,state));
+  const start = today < plan.start ? plan.start : today;
+  const end = plan.end < start ? start : plan.end;
+  return { ids, start, end, days: dayCount(start,end) };
 }

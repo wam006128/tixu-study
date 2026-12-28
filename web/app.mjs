@@ -1,5 +1,5 @@
-import { backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, savePlan, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
-import { addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
+import { sourceFile, slot, backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, savePlan, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
+import { remainingPlan, addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
 import { importFile } from './files.mjs';
 import { answerSignature, CHOICES, fingerprint, MAX_QUESTIONS, normalizeQuestion, parseText, problems, TYPES } from './parse.mjs';
 import { action, bankLink, button, empty, esc, icon, link, tally } from './ui.mjs';
@@ -34,7 +34,9 @@ function countStats() {
 }
 
 async function refresh() {
+  const active = state.session && slot(state.session);
   Object.assign(state, await load());
+  if (active && state.sessions.has(active)) state.session = state.sessions.get(active);
   questionIndex();
   countStats();
 }
@@ -164,6 +166,7 @@ function closeDialog() {
 }
 
 modal.addEventListener('close', () => {
+  if (modal.open) return;
   dialogSubmit = null;
   restoreFocus(dialogReturn);
   if (refreshNext && !busy) {
@@ -219,7 +222,7 @@ async function intakeFiles(files) {
         const result = await importFile(file, (line) => updateIntakeStatus((files.length > 1 ? '文件 ' + (index + 1) + ' / ' + files.length + ' · ' : '') + line), abort.signal);
         if (questionCount + result.questions.length > MAX_QUESTIONS) throw new Error('本次导入最多 10,000 题，可分批导入。');
         questionCount += result.questions.length;
-        sources.push({ name: file.name, ...result });
+        sources.push({ name: file.name, file, ...result });
         for (const message of result.warnings ?? []) intake.errors.push(file.name + ' · ' + message);
       } catch (error) {
         abort.signal.throwIfAborted();
@@ -266,7 +269,7 @@ async function commitImport(form) {
     known.set(key, question);
   }
   if (additions.length) {
-    await saveBank({ ...bank, questions: [...bank.questions, ...additions] }, bank.rev);
+    await saveBank({ ...bank, questions: [...bank.questions, ...additions] }, bank.rev, preview.sources.map(row => row.file).filter(Boolean));
     state.intake.preview = null;
     state.intake.errors = [];
     state.intake.paste = '';
@@ -330,7 +333,12 @@ function addQuestion(bank) {
 function manageBank(bank) {
   if (!bank) return;
   openDialog('题库管理', `<label>题库名称<input name="title" maxlength="80" required value="${esc(bank.title)}"></label>
-    <div class="dialog-tools">${button('导出题库', 'export-bank', { value: bank.id, glyph: 'download', variant: 'secondary' })}
+    <div class="dialog-tools">${button('保存题库', 'export-bank', { value: bank.id, glyph: 'download', variant: 'secondary' })}
+    ${button('分享文本版','share-text',{value:bank.id,variant:'secondary'})}
+    ${button('分享题库','share-bank',{value:bank.id,variant:'secondary'})}
+    ${(bank.files ?? []).map(file => '<div class="file-line"><span>'+esc(file.name)+'</span>'+
+      button('保存原件','save-source',{value:file.id,variant:'secondary'})+
+      button('分享原件','share-source',{value:file.id,variant:'secondary'})+'</div>').join('')}
     ${button('删除题库', 'delete-bank-confirm', { value: bank.id, glyph: 'trash', variant: 'danger-text' })}</div>`, async (form) => {
     const title = String(form.get('title')).trim();
     if (!title) throw new Error('题库名称不能为空。');
@@ -365,9 +373,10 @@ function configure(bank) {
 
 async function startRound(ids, options, confirmed = false) {
   if (!ids.length) throw new Error('这个范围没有可练习的题目。');
-  if (!confirmed && state.session && !state.session.finishedAt) {
-    openDialog('开始新练习？', `<p>还在进行的「${esc(state.session.title)}」会结束。已提交的答案仍计入学习记录。</p>
-      ${link('回到当前练习', '#practice', 'arrow', 'secondary resume-link')}`,
+  const previous = state.sessions.get(slot(options));
+  if (!confirmed && previous && !previous.finishedAt && (!options.epoch || previous.epoch === options.epoch)) {
+    openDialog('开始新练习？', `<p>还在进行的「${esc(previous.title)}」会结束。已提交的答案仍计入学习记录。</p>
+      ${button('继续原进度', 'resume-mode', { value:slot(options),variant:'secondary' })}`,
     () => startRound(ids, options, true), '开始新练习');
     return;
   }
@@ -380,8 +389,11 @@ async function startRound(ids, options, confirmed = false) {
 }
 
 async function persistSession(session, grade) {
-  const result = await saveSession(session, state.session?.rev, grade);
+  const previous = state.sessions.get(slot(session));
+  const result = await saveSession({ ...session, id:previous?.id }, session.rev ?? previous?.rev, grade);
   state.session = result.session;
+  state.sessions.set(slot(session), result.session);
+  if (result.plan) state.plans.set(result.plan.id, result.plan);
   if (result.mark) {
     state.marks.set(result.mark.id, result.mark);
     countStats();
@@ -451,6 +463,9 @@ async function finishRound() {
   render();
   window.scrollTo(0, 0);
   main.focus({ preventScroll: true });
+  if (session.planUrl) {
+    await rebalance(session.bankId || '', true);
+  }
 }
 
 function planSetup() {
@@ -471,8 +486,11 @@ function planSetup() {
     const start = form.get('start');
     const end = form.get('end');
     if (!dayCount(start, end) || dayCount(start, end) !== Number(form.get('days'))) throw new Error('请检查起止日期和练习天数。');
-    await savePlan(bankId, { start, end, ids }, plan?.rev);
+    const ready = new Set(ids);
+    const done = plan?.done.filter(id => ready.has(id)) ?? [];
+    await savePlan(bankId, { start, end, ids, done, auto:plan?.auto }, plan?.rev);
     await updatePlanView(bankId);
+    await rebalance(bankId, true, true);
   }, '保存计划');
   const form = modal.querySelector('form');
   const { start: first, end: last, days } = form.elements;
@@ -500,15 +518,72 @@ function clearPlan() {
   }, '移除计划', 'danger');
 }
 
+async function rebalance(bankId, prompt = false, force = false) {
+  const plan = state.plans.get(planKey(bankId));
+  if (!plan) return;
+  const left = remainingPlan(plan,state);
+  const today = localDay();
+  const save = async (schedule) => {
+    await savePlan(bankId, schedule, plan.rev);
+    await refresh();
+    publish();
+    closeDialog();
+    if (schedule.restart) go(planLink(bankId));
+    else render();
+  };
+  const restart = () => save({
+    start:today, end:addDays(today,dayCount(plan.start,plan.end)-1),
+    ids:readyIds(state,bankId), done:[], restart:true, auto:false, history:{}
+  });
+  if (!left.ids.length) {
+    if (plan.auto && plan.end < today && readyIds(state,bankId).length) await restart();
+    else if (prompt && (!plan.auto || force)) openDialog('本轮已刷完，开启新一轮？','<p>从今天起按原计划天数重新安排。错题与收藏继续保留。</p>',restart,'开始下一轮');
+    return;
+  }
+  const history = {...plan.history};
+  const completed = new Set(plan.done);
+  for (const id of plan.ids) {
+    if (completed.has(id)) history[id] ??= today;
+  }
+  const schedule = {...plan, history, ids:left.ids, anchor:left.start, end:left.end};
+  if (!force && plan.decisionDay === today && left.ids.length < 5 * left.days) {
+    if (left.ids.length !== plan.ids.length || plan.anchor !== left.start) await save(schedule);
+    return;
+  }
+  if (left.ids.length < 5 * left.days && (prompt || plan.anchor !== left.start)) {
+    const suggested = addDays(left.start, Math.max(1,Math.floor(left.ids.length / 5))-1);
+    openDialog('平均每天不足 5 题', '<p>还剩 '+left.ids.length+' 题，剩余 '+left.days+' 天。可以提前截止，或保留原日期。</p>'+
+      '<label>截止日期<input type="date" required name="deadline" min="'+left.start+'" value="'+suggested+'"></label>'+
+      '<label><input type="checkbox" name="again" '+(plan.auto?'checked':'')+'> 截止后自动开启新一轮</label>'+
+      button('保留日期','keep-end',{value:left.end,variant:'secondary'}),
+      form => save({...schedule,end:form.get('deadline'),auto:form.has('again'),decisionDay:today}),'保存安排');
+  } else if (plan.anchor !== left.start || prompt || left.ids.length !== plan.ids.length) await save(schedule);
+}
+
+async function advancePlan(bankId = state.session.bankId ?? '') {
+  const plan = state.plans.get(planKey(bankId));
+  if (!plan) return go(planLink(bankId));
+  const left = remainingPlan(plan,state);
+  if (!left.ids.length) return go(planLink(bankId));
+  const count = Math.ceil(left.ids.length / left.days);
+  await startRound(left.ids.slice(0,count), {mode:'sequence',bankId,epoch:plan.createdAt,
+    title:'日程刷题 · 提前练习',planUrl:planLink(bankId,left.start)});
+}
+
 async function dailyRound(order) {
   const bankId = state.route.id || '';
   const plan = state.plans.get(planKey(bankId));
   if (!plan) return;
+  if (plan.start <= localDay() && plan.anchor !== localDay() && remainingPlan(plan,state).ids.length) {
+    await rebalance(bankId);
+    if (modal.open) return;
+    return go(planLink(bankId));
+  }
   const index = selectedDay(plan, state.route.day || localDay());
   const date = addDays(plan.start, index);
   const work = dailyWork(plan, index, state);
   const ids = order === 'pending' ? work.pending : order === 'shuffle' ? shuffled(work.ids) : work.ids;
-  await startRound(ids, { mode: order === 'shuffle' ? 'shuffle' : 'sequence', bankId: bankId || undefined,
+  await startRound(ids, { epoch:plan.createdAt, mode: order === 'shuffle' ? 'shuffle' : 'sequence', bankId: bankId || undefined,
     title: (activeBank()?.title ?? '全部题库') + ' · ' + date.slice(5) + ' 练习', planUrl: planLink(bankId, date) });
 }
 
@@ -517,7 +592,76 @@ function presentBackup() {
   download('题序备份-' + date + '.json', JSON.stringify(backupData(state), null, 2), 'application/json');
 }
 
+async function sendFile(file, share) {
+  if (window.TixuAndroid?.writeFile) {
+    if (file.size > 40 * 1024 * 1024) throw new Error('文件超过 40 MB，请分批导出题库。');
+    const reader = new FileReader();
+    const data = await new Promise((resolve,reject) => {
+      reader.onload = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    window.TixuAndroid.writeFile(file.name, data, share);
+    return;
+  }
+  if (share && navigator.canShare?.({files:[file]})) {
+    try { await navigator.share({files:[file]}); }
+    catch (e) { if (e.name !== 'AbortError') throw e; }
+    return;
+  }
+  if (share && window.chrome?.webview) {
+    tell('保存后，可选择复制文件并粘贴到聊天窗口。');
+  } else if (share) tell('保存后可将文件拖入聊天窗口。');
+  const url = URL.createObjectURL(file);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = share && window.chrome?.webview ? 'TiXu-Share-' + file.name : file.name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+async function originalFile(id, share) {
+  const file = await sourceFile(id);
+  if (!file) throw new Error('找不到这份原文件。');
+  await sendFile(file,share);
+}
+
+function copyAnswerText(id) {
+  const bank = state.banks.find(row => row.id === id);
+  if (!bank) throw new UpdatedElsewhere();
+  const text = bank.questions.map((q,i) =>
+    [String(i+1)+'. '+q.stem,...q.options.map(o => o.key+'. '+o.text),'答案 '+q.answer.join('、'),q.explanation].filter(Boolean).join('\n')
+  ).join('\n\n');
+  return sendFile(new File([text], '题库.txt', {type:'text/plain'}), true);
+}
+
 const actions = {
+  'share-text': copyAnswerText,
+  'share-source': id => originalFile(id,true),
+  'save-source': id => originalFile(id,false),
+  'share-bank': id => {
+    const bank = state.banks.find(row => row.id === id);
+    if (!bank) throw new UpdatedElsewhere();
+    const text = JSON.stringify({title:bank.title,questions:bank.questions},null,2);
+    return sendFile(new File([text],bank.title.replace(/[\/:*?"<>|]/gu,'-')+'.json',{type:'application/json'}),true);
+  },
+  'open-plan': async id => {
+    go(planLink(id));
+    await rebalance(id);
+  },
+  'rebalance-plan': () => rebalance(state.route.id || '',true,true),
+  'keep-end': date => { modal.querySelector('[name=deadline]').value=date; },
+  'advance-plan': () => advancePlan(),
+  'ahead-now': id => advancePlan(id),
+  'resume-mode': async key => {
+    const row = state.sessions.get(key);
+    if (!row) throw new UpdatedElsewhere();
+    await persistSession(row);
+    state.gridPage=null;
+    closeDialog();
+    go('#practice');
+  },
+  'sequence-all': () => startRound(readyIds(state,''),{mode:'sequence',title:'全部题库'}),
   'set-plan': planSetup,
   'clear-plan': clearPlan,
   'plan-practice': dailyRound,
@@ -590,11 +734,11 @@ const actions = {
   'retry-round': async () => {
     const { ids, mode, bankId, title, planUrl } = state.session;
     const ready = ids.filter((id) => state.byQuestion.has(id) && !problems(state.byQuestion.get(id).question).length);
-    await startRound(mode === 'shuffle' ? shuffled(ready) : ready, { mode, bankId, title, planUrl });
+    await startRound(mode === 'shuffle' ? shuffled(ready) : ready, { mode, bankId, title, planUrl, epoch:state.session.epoch });
   },
   'round-mistakes': async () => {
     const { ids, results, bankId, planUrl } = state.session;
-    await startRound(ids.filter((id) => results[id] && !results[id].correct && state.byQuestion.has(id)), { mode: 'mistakes', bankId, planUrl, title: '本轮错题' });
+    await startRound(ids.filter((id) => results[id] && !results[id].correct && state.byQuestion.has(id)), { mode: 'mistakes', bankId, title: '本轮错题' });
   },
   choose,
   'submit-answer': () => submitAnswer(),
@@ -769,6 +913,10 @@ window.addEventListener('keydown', (event) => {
 try {
   await initialize();
   await refresh();
+  for (const plan of state.plans.values()) {
+    if (plan.start <= localDay() && (plan.anchor !== localDay() || plan.end < localDay())) await rebalance(plan.bankId);
+    if (modal.open) break;
+  }
   loaded = true;
   onRoute();
 } catch (error) {

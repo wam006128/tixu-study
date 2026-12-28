@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.tixu.study"
-    android:versionCode="3"
-    android:versionName="1.1.0">
+    android:versionCode="4"
+    android:versionName="1.2.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <application
         android:allowBackup="false"
@@ -11,6 +11,7 @@
         android:label="题序"
         android:supportsRtl="true"
         android:theme="@style/TixuTheme">
+        <provider android:name="app.tixu.study.ShareProvider" android:authorities="app.tixu.study.tixu.share" android:exported="false" android:grantUriPermissions="true" />
         <activity
             android:name=".MainActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout"
