@@ -1,3 +1,4 @@
+import { examPool, examScope, examUrl, fullStreak, verdict } from './exam.mjs';
 import { completed, remainingPlan, addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
 import { ACCEPT } from './files.mjs';
 import { problems, TYPES } from './parse.mjs';
@@ -20,7 +21,7 @@ export function navigation(page, count) {
 }
 
 export function mobileHead() {
-  return brand + link('导入', '#import', 'upload', 'primary mobile-import');
+  return brand;
 }
 
 function metrics(state) {
@@ -28,8 +29,8 @@ function metrics(state) {
   return `<dl class="metrics">
     <div><dt>已练题目</dt><dd>${tally(answered)}<small>题</small></dd></div>
     <div><dt>总正确率</dt><dd>${percent(right, attempts)}</dd></div>
-    <div><dt>待复习错题</dt><dd><a href="#mistakes">${tally(wrong)}<small>题</small></a></dd></div>
-    <div><dt>已收藏</dt><dd><a href="#favorites">${tally(favorites)}<small>题</small></a></dd></div>
+    <div><dt>待复习错题</dt><dd>${tally(wrong)}<small>题</small></dd></div>
+    <div><dt>已收藏</dt><dd>${tally(favorites)}<small>题</small></dd></div>
   </dl>`;
 }
 
@@ -40,62 +41,79 @@ function bankStats(bank, state) {
 function bankRow(bank, state) {
   const { ready, answered } = bankStats(bank, state);
   return `<a class="bank-row" href="${bankLink(bank.id)}">
-    <span class="bank-icon">${icon('book')}</span><span class="bank-label"><strong>${esc(bank.title)}</strong>
+    ${bankLabel(bank,state)}<span class="bank-label"><strong>${esc(bank.title)}</strong>
     <small>${tally(bank.questions.length)} 题 · ${ready === bank.questions.length ? '已练 ' + tally(answered) + ' 题' : tally(bank.questions.length - ready) + ' 题待校对'}</small></span>
-    <span class="bank-date">${shortDate(bank.updatedAt)}</span>${icon('chevron', 'row-chevron')}</a>`;
+    ${icon('chevron', 'row-chevron')}</a>`;
 }
 
 function modes(state, bankId = '') {
   const choice = (key, label, glyph, actionName) => {
     const row = state.sessions.get(key);
-    const resume = row && (!row.planUrl || state.plans.get(key)?.createdAt === row.epoch) && !row.finishedAt && (!bankId || row.bankId === bankId);
-    const status = resume ? '继续 · 已答 ' + Object.keys(row.results).length + ' / ' + row.ids.length : actionName === 'open-plan' ? (state.plans.has(key) ? '打开日程表' : '安排每日题量') : '开始练习';
+    const exam = actionName === 'exam-center';
+    const resume = !exam && row && (!row.planUrl || state.plans.get(key)?.createdAt === row.epoch) &&
+      !row.finishedAt && (!bankId || row.bankId === bankId);
+    const status = exam ? (row && !row.finishedAt ? '继续 · 已答 '+answeredCount(row)+' / 20' : '20 题 · 25 分')
+      : resume ? '继续 · 已答 ' + answeredCount(row) + ' / ' + row.ids.length
+      : actionName === 'open-plan' ? (state.plans.has(key) ? '打开日程表' : '安排每日题量') : '开始练习';
     const attrs = resume ? action('resume-mode', key) : action(actionName, bankId);
     return '<button type="button" class="mode-choice" '+attrs+'>'+icon(glyph)+'<span>'+label+'<small>'+status+'</small></span>'+icon('arrow')+'</button>';
   };
   return '<section class="modes" aria-label="练习模式">'+
-    choice('sequence','顺序刷题','book',bankId ? 'start-default' : 'sequence-all')+
+    choice('sequence','顺序刷题','sequence',bankId ? 'start-default' : 'sequence-all')+
     choice('shuffle','随机刷题','shuffle','shuffle-now')+
-    choice(planKey(bankId),'日程刷题','calendar','open-plan')+'</section>';
+    choice(planKey(bankId),'日程刷题','calendar','open-plan')+
+    choice(examScope(bankId),'模拟考','exam','exam-center')+'</section>';
 }
 
 export function home(state) {
-  const bank = state.banks.find((item) => bankStats(item, state).ready > 0) || state.banks[0];
+  const bank = state.banks[0];
   const when = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date());
-  const count = bank ? bankStats(bank, state).ready : 0;
-  const title = bank?.title ?? '建立你的第一套题库';
-  const summary = bank ? (bank.source ? bank.source + ' · ' : '') + tally(count) + ' 题可练习'
-      : '导入试卷、复习资料或已有题库';
-  const primary = link('导入题库', '#import', 'upload', 'hero-btn');
-  return `${heading('练习总览', when, link('导入题库', '#import', 'plus', 'primary desktop-import'))}
-    <section class="hero" aria-label="快速练习">
-      <div class="hero-copy"><h2>${esc(title)}</h2><p>${esc(summary)}</p>
-        <div class="hero-actions">${bank ? link("查看题库",bankLink(bank.id),"books","hero-nav") : primary}</div>
+  const primary = link('导入题库', '#import', 'upload', 'cover-import');
+  return `${heading('练习总览', when)}
+    <section class="study-cover">
+      <div>${bank ? '<p>全部题库 · '+tally(state.banks.length)+' 个题库</p>' : ''}
+        <h2>${bank ? '共 '+tally(state.totals.ready)+' 题可练习' : '建立你的第一套题库'}</h2>
+        ${bank ? '' : '<p>支持文档、表格、图片和文本</p>'}${primary}
       </div>
-      <div class="hero-visual"><img src="assets/study-desk.webp" fetchpriority="high" alt="" width="1000" height="667"></div>
+      <img src="assets/study-desk.webp" alt="" width="1000" height="667">
     </section>
     ${state.totals.ready ? modes(state) : ""}
     ${Array.from(state.sessions).filter(([key,row]) => !row.finishedAt && (key === 'review' || (row.planUrl && row.bankId && state.plans.get(key)?.createdAt === row.epoch))).map(([key,row]) => button('继续 · '+row.title,'resume-mode',{value:key,variant:'secondary'})).join('')}
     ${state.plans.size ? todayStrip(state) : ''}
     ${metrics(state)}
-    <section class="home-lower">
-      <div class="library-panel"><header class="section-head"><h2>我的题库</h2><a href="#library">查看全部 ${icon('arrow')}</a></header>
-        <div class="bank-list">${state.banks.length ? state.banks.slice(0, 4).map((item) => bankRow(item, state)).join('') : '<p class="muted">导入的题库会出现在这里。</p>'}</div>
-      </div>
-      <a href="#import" class="import-shortcut"><span class="shortcut-icon">${icon('upload')}</span><span><strong>从资料导入</strong><small>Word、PDF、Excel、图片或文本</small></span>${icon('arrow', 'row-chevron')}</a>
-    </section>`;
+    ${state.banks.length ? '<section class="recent-shelf"><h2>最近题库</h2><div class="bank-list">'+state.banks.slice(0,4).map(item=>bankRow(item,state)).join('')+'</div></section>' : ''}`;
+}
+
+function bankLabel(bank, state) {
+  if (!state.bankNumbers || state.bankNumbers.source !== state.banks) {
+    state.bankNumbers = {source:state.banks, map:new Map(state.banks.map((row,i)=>[row.id,i+1]))};
+  }
+  const number = state.bankNumbers.map.get(bank.id) ?? 1;
+  return '<span class="book-index" data-tone="' + ((number - 1) % 5) + '" aria-label="题库 ' + number + '">' + String(number).padStart(2,'0') + '</span>';
+}
+
+function fileActions(bank) {
+  return button('导出题库','export-bank',{value:bank.id,glyph:'download',variant:'secondary'}) +
+    button('分享','share-options',{value:bank.id,glyph:'send',variant:'secondary'});
 }
 
 export function library(state) {
-  return `${heading('我的题库', tally(state.banks.length) + ' 个题库', link('导入题库', '#import', 'plus', 'primary'))}
-    ${state.banks.length ? `<div class="library-grid">${state.banks.map((bank) => {
-      const counts = bankStats(bank, state);
-      return `<article class="library-card"><span class="bank-icon">${icon('book')}</span>
-        <h2><a href="${bankLink(bank.id)}">${esc(bank.title)}</a></h2>
-        <p>${tally(bank.questions.length)} 题 · ${tally(counts.answered)} 题已练${bank.questions.length > counts.ready ? ' · ' + tally(bank.questions.length - counts.ready) + ' 题待校对' : ''}</p>
-        <div class="card-actions">${link('查看题库', bankLink(bank.id), '', 'secondary')}
-        ${button('练习', 'configure', { value: bank.id, glyph: 'arrow', disabled: !counts.ready, variant: 'quiet' })}</div></article>`;
-    }).join('')}</div>` : empty('books', '还没有题库', '导入一份包含题目和答案的文件，或粘贴题目。', link('导入题库', '#import', 'plus', 'primary'))}`;
+  const add = link('导入题库','#import','upload','primary');
+  const rows = state.banks.map(bank => {
+    const counts = bankStats(bank,state);
+    const pending = bank.questions.length - counts.ready;
+    return `<article class="shelf-row">
+      <a class="shelf-open" href="${bankLink(bank.id)}">
+        ${bankLabel(bank,state)}
+        <div><h2>${esc(bank.title)}</h2><p>${tally(bank.questions.length)} 题 · 已练 ${tally(counts.answered)} 题${pending ? ' · '+tally(pending)+' 题待校对' : ''}</p>
+        <progress aria-label="已练题数" value="${counts.answered}" max="${bank.questions.length || 1}"></progress></div>
+        ${icon('arrow')}
+      </a>
+      <div class="shelf-actions">${fileActions(bank)}</div>
+    </article>`;
+  }).join('');
+  return heading('我的题库', tally(state.banks.length)+' 个题库', rows ? add : '') +
+    (rows ? '<div class="shelf">'+rows+'</div>' : empty('books','还没有题库','导入文件或粘贴题目后，就可以开始练习。',link('导入题库','#import','upload','primary')));
 }
 
 function paginate(index, length, size, event) {
@@ -106,14 +124,15 @@ function paginate(index, length, size, event) {
     ${button('下一页', event, { value: index + 1, disabled: index + 1 >= pages, variant: 'secondary' })}</div>`;
 }
 
-function questionLine(question, bank, state, previewIndex) {
+function questionLine(question, bank, state, previewIndex, ordinal) {
   const preview = previewIndex !== undefined;
   const issues = problems(question);
   const mark = state.marks.get(question.id);
   const edit = preview ? 'edit-preview' : 'edit-question';
   const value = preview ? previewIndex : question.id;
-  const origin = [question.topic || (preview ? question.source : bank?.title), question.number ? '原题 ' + question.number : ''].filter(Boolean).join(' · ');
-  return `<article class="question-row">
+  const origin = [preview ? question.source : ordinal ? '' : bank?.title, question.topic, question.number ? '原题 ' + question.number : ''].filter(Boolean).join(' · ');
+  return `<article class="question-row ${ordinal ? "numbered" : ""}">
+    ${ordinal ? button(String(ordinal),"practice-from",{value:question.id,variant:"ordinal",disabled:Boolean(issues.length),more:'aria-label="从第 '+ordinal+' 题开始练习"'}) : ""}
     <div class="question-desc"><div class="row-meta">${tag(TYPES[question.type])}${origin ? `<span>${esc(origin)}</span>` : ''}
       ${issues.length ? tag('待校对', 'warning') : ''}${preview && question.ocr ? tag('OCR', 'warning') : ''}</div>
       <button type="button" class="question-link" ${action(edit, value)}>${esc(question.stem || '题干待填写')}</button>
@@ -137,7 +156,7 @@ export function bankQuestions(bank, state) {
   });
   const pageSize = 18;
   const current = Math.min(page, Math.max(0, Math.ceil(matched.length / pageSize) - 1));
-  return matched.length ? `<div class="question-list">${matched.slice(current * pageSize, (current + 1) * pageSize).map((q) => questionLine(q, bank, state)).join('')}</div>
+  return matched.length ? `<div class="question-list">${matched.slice(current * pageSize, (current + 1) * pageSize).map((q,ix) => questionLine(q,bank,state,undefined,current*pageSize+ix+1)).join('')}</div>
     ${paginate(current, matched.length, pageSize, 'bank-page')}` : empty('search', '没有找到题目', '试试其他关键词或调整题型筛选。');
 }
 
@@ -145,7 +164,7 @@ export function bankView(bank, state) {
   const counts = bankStats(bank, state);
   const meta = tally(bank.questions.length) + ' 题 · ' + tally(counts.ready) + ' 题可练习';
   const choose = (value) => state.list.filter === value ? 'selected' : '';
-  return `${heading(bank.title, meta, button('管理与分享', 'bank-menu', { value: bank.id, variant: 'secondary' }) +
+  return `${heading(bank.title, meta, fileActions(bank) + button('管理', 'bank-menu', { value: bank.id, variant: 'secondary' }) +
     button('练习设置', 'configure', { value: bank.id, glyph: 'arrow', variant: 'primary', disabled: !counts.ready }), historyLink('我的题库'))}
     ${counts.ready ? modes(state,bank.id) : ""}
     <section class="panel bank-panel">
@@ -254,34 +273,103 @@ export function importView(state) {
       </div><button class="btn primary" type="submit" ${stage.questions.length ? '' : 'disabled'}>${icon('check')}确认入库</button></form></div>`;
 }
 
-function answerGrid(state, session, group) {
-  const from = group * 40;
-  return session.ids.slice(from, from + 40).map((id, index) => {
-    const at = from + index;
+function answeredCount(round) {
+  if (round.mode === 'exam') return round.ids.filter(id => round.drafts[id]?.length).length;
+  return Object.keys(round.results).length;
+}
+
+function examReport(state, session) {
+  const streak = fullStreak(state.exams.filter(row => row.bankId === (session.bankId || '')));
+  const score = session.score;
+  const correct = session.ids.filter(id => session.results[id]?.correct);
+  const singles = correct.filter(id => session.ids.indexOf(id)<15).length;
+  const multiples = correct.length - singles;
+  return `${heading('模拟考成绩',session.title,link('历次成绩',examUrl(session.bankId),'calendar','secondary'))}
+    <section class="panel exam-result">
+      <div><h2>${score}<small> / 25 分</small></h2><strong>${verdict(score)}</strong></div>
+      <p>单选答对 ${singles} / 15，得 ${singles} 分　·　多选答对 ${multiples} / 5，得 ${multiples*2} 分</p>
+      <p>${streak >= 5 ? '已连续 '+streak+' 次满分，笃定，大概率能过。' : '连续满分 '+streak+' / 5 次'}</p>
+      <div class="summary-actions">${button('再考一次','begin-exam',{value:session.bankId ?? '',variant:'primary'})}
+      ${correct.length < 20 ? button('回看错题','jump',{value:session.ids.findIndex(id=>!session.results[id]?.correct),variant:'secondary'}) : ''}</div>
+    </section>${answerPanel(state,session)}`;
+}
+
+export function examView(state) {
+  const bankId = state.route.id || '';
+  const scope = (id,title) => '<option value="'+esc(id)+'" '+(id===bankId?'selected':'')+'>'+esc(title)+'</option>';
+  const head = heading('模拟考','选择题专项', '<label class="plan-scope">考试范围<select id="exam-scope">'+
+    scope('','全部题库')+state.banks.map(row=>scope(row.id,row.title)).join('')+'</select></label>');
+  const key = examScope(bankId);
+  const current = state.sessions.get(key);
+  const active = current && !current.finishedAt;
+  const pool = examPool(state.banks,state.exams,bankId);
+  const records = state.exams.filter(row => row.bankId === bankId);
+  const streak = fullStreak(records);
+  const insufficient = [];
+  if (pool.single.length < 15) insufficient.push('单选还差 '+(15-pool.single.length)+' 题');
+  if (pool.multiple.length < 5) insufficient.push('多选还差 '+(5-pool.multiple.length)+' 题');
+  const when = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+  const start = active ? button('继续考试 · 已答 '+answeredCount(current)+' / 20','resume-mode',{value:key,variant:'primary'}) :
+    insufficient.length ? link('导入题库','#import','upload','primary') : button('开始模拟考','begin-exam',{value:bankId,variant:'primary'});
+  const history = records.slice().reverse().map((record,i) =>
+    '<li><b>第 '+(records.length-i)+' 次</b><time>'+when.format(new Date(record.round))+'</time><strong>'+record.score+' / 25</strong><span>'+verdict(record.score)+'</span></li>'
+  ).join('');
+  return `${head}<section class="panel exam-info">
+      <div class="exam-banner"><h2>20 道选择题</h2><strong>满分 25 分</strong></div>
+      <div class="exam-lines">
+        <span>单选题</span><span>15 题 × 1 分</span><b>15 分</b>
+        <span>多选题</span><span>5 题 × 2 分</span><b>10 分</b>
+      </div>
+      <p>交卷后统一判分。多选题须全部选对，漏选、多选均得 0 分。</p>
+      <p class="muted">优先抽未考题，题量用完再从出现次数少的题中随机抽取。</p>
+      <p class="exam-scale">25 分通过　·　21–24 分可惜　·　15–20 分勉勉强强　·　低于 15 分勤加练习</p>
+      ${insufficient.length ? '<p class="notice">'+insufficient.join('，')+'。只计入可练习且去重后的选择题。</p>' : ''}
+      <div class="exam-actions">${start}
+        ${current?.finishedAt ? button('回看上次试卷','exam-results',{value:key,variant:'secondary'}) : ''}</div>
+    </section>
+    <section class="exam-history"><header><h2>历次成绩</h2><strong>连续满分 ${streak} 次</strong></header>
+      <p>${streak >= 5 ? '连续五次满分，笃定，大概率能过。' : '同一考试范围连续 5 次满分，达成目标。'}</p>
+      ${records.length ? '<ol>'+history+'</ol>' : '<p class="muted">交卷后在这里查看每次成绩。</p>'}
+    </section>`;
+}
+
+function answerGrid(state, session) {
+  return session.ids.map((id, index) => {
     const result = session.results[id];
-    const status = result ? result.correct ? 'right' : 'wrong' : '';
-    return `<button type="button" class="jump ${status} ${at === session.index ? 'current' : ''}" aria-label="第 ${at + 1} 题${result ? result.correct ? '，答对' : '，答错' : '，未答'}" ${at === session.index ? 'aria-current="step"' : ''} ${action('jump', at)} ${state.byQuestion.has(id) ? '' : 'disabled'}><span>${at + 1}</span>${result ? icon(result.correct ? 'check' : 'cross') : ''}</button>`;
+    const current = index === (session.finishedAt ? state.reviewIndex : session.index);
+    const status = result ? result.correct ? 'right' : 'wrong' : session.drafts[id]?.length ? 'draft' : '';
+    const label = result ? result.correct ? '答对' : '答错' : status ? (session.mode === 'exam' ? '已选' : '待提交') : '未答';
+    return `<button type="button" class="jump ${status}" aria-label="第 ${index+1} 题，${label}"
+      ${current ? 'aria-current="step"' : ''} ${action('jump',index)} ${state.byQuestion.has(id) ? '' : 'disabled'}>${index+1}</button>`;
   }).join('');
 }
 
+function answerPanel(state, session) {
+  const total = session.ids.length;
+  const done = answeredCount(session);
+  return `<aside class="panel answer-panel ${session.mode === 'exam' && !session.finishedAt ? 'exam-sheet' : ''}" id="answers">
+    <div class="answer-head"><h2>答题卡</h2><span>已答 ${done} / ${total}</span></div>
+    <progress value="${done}" max="${total}" aria-label="本轮完成题数"></progress>
+    ${total > 20 ? `<form id="locate-number" autocomplete="off"><input name="number" type="number" inputmode="numeric" required aria-label="输入题号" min="1" max="${total}" placeholder="输入题号"><button type="submit" class="btn secondary">跳转</button></form>` : ""}
+    <div class="answer-grid" role="group" aria-label="按题号跳转">${answerGrid(state,session)}</div>
+    ${session.mode === 'exam' && !session.finishedAt ? '<p class="exam-legend">蓝灰色为已答，白底为未答。</p>' : `<div class="answer-legend"><span><i class="right">${icon('check')}</i>答对</span><span><i class="wrong">${icon('cross')}</i>答错</span><span><i></i>未答</span></div>`}
+    ${session.finishedAt || (session.mode === 'exam' && session.index + 1 === total) ? '' : session.mode === 'exam' ? button('交卷','finish-confirm',{variant:'primary finish-button'}) : button('结束本轮','finish-confirm',{variant:'secondary finish-button'})}</aside>`;
+}
+
 export function practice(state) {
-  const session = state.session;
+  let session = state.session;
   if (!session) return `${heading('练习')}${empty('book', '还没有进行中的练习', '从题库选一组题，开始本轮练习。', link('打开我的题库', '#library', 'books', 'primary'))}`;
-  if (session.finishedAt) return summary(state);
+  if (session.finishedAt && state.reviewIndex == null) return summary(state);
+  if (session.finishedAt) session = {...session,index:state.reviewIndex};
   const id = session.ids[session.index];
-  const entry = state.byQuestion.get(id);
+  const exam = session.mode === 'exam';
+  const entry = session.cards?.[session.index] ?? state.byQuestion.get(id);
   const result = session.results[id];
   const total = session.ids.length;
-  const completed = Object.keys(session.results).length;
-  const gridPage = state.gridPage ?? Math.floor(session.index / 40);
-  const side = `<aside class="panel answer-panel"><div class="answer-head"><h2>答题卡</h2><span>${completed} / ${total}</span></div>
-    <progress value="${completed}" max="${total}" aria-label="本轮完成题数"></progress>
-    <div class="answer-grid">${answerGrid(state, session, gridPage)}</div>
-    ${paginate(gridPage, total, 40, 'grid-page')}
-    <div class="answer-legend"><span><i class="right">${icon('check')}</i>答对</span><span><i class="wrong">${icon('cross')}</i>答错</span><span><i></i>未答</span></div>
-    ${button('结束本轮', 'finish-confirm', { variant: 'secondary finish-button' })}</aside>`;
-  const top = heading(session.title, session.mode === 'shuffle' ? '随机练习' : session.mode === 'mistakes' ? '错题重练' : session.mode === 'favorites' ? '收藏练习' : '顺序练习',
-    link('退出并保留进度', session.planUrl || '#home', '', 'secondary'), historyLink(session.planUrl ? '学习计划' : '练习总览', session.planUrl || '#home'));
+  const side = answerPanel(state,session);
+  const mode = exam ? '模拟考' : session.planUrl ? '日程刷题' : session.mode === 'shuffle' ? '随机练习' : session.mode === 'mistakes' ? '错题重练' : session.mode === 'favorites' ? '收藏练习' : '顺序练习';
+  const top = heading(session.finishedAt ? '回看本轮' : mode, session.planUrl || exam ? session.title : '',
+    session.finishedAt ? '' : exam ? link('保存退出',examUrl(session.bankId),'back','secondary') : link('退出并保存', session.planUrl || (session.bankId ? bankLink(session.bankId) : '#home'), 'back', 'secondary'));
   if (!entry) return `${top}<div class="practice-layout">${empty('alert', '原题已移除', '可以跳到本轮的其他题目。', button('下一题', 'next', { glyph: 'arrow', variant: 'primary' }))}${side}</div>`;
 
   const { question } = entry;
@@ -291,37 +379,42 @@ export function practice(state) {
   const favorite = Boolean(state.marks.get(id)?.favorite);
   const answers = question.options.filter((option) => expected.includes(option.key));
   return `${top}<div class="practice-layout"><section class="panel practice-card" id="question-card">
-    <div class="practice-meta"><div class="row-meta">${tag(TYPES[question.type], 'type-tag')}<span>第 ${session.index + 1} / ${total} 题</span>
+    ${exam ? `<p class="exam-position">${session.index < 15 ? "一、单选题　每题 1 分" : "二、多选题　每题 2 分"}</p>` : ""}
+    <div class="question-source">${bankLabel(entry.bank,state)}<strong>${esc(entry.bank.title)}</strong>${question.number ? `<span>原题 ${esc(question.number)}</span>` : ""}</div>
+    <div class="practice-meta"><div class="row-meta">${tag(TYPES[question.type], 'type-tag')}<button class="jump-link" type="button" ${action("show-grid")} aria-controls="answers">第 ${session.index + 1} / ${total} 题 · 答题卡 ${icon("down")}</button>
       ${question.topic ? `<span>·　${esc(question.topic)}</span>` : ''}</div>
       <button type="button" class="icon-button star-button ${favorite ? 'selected' : ''}" aria-label="${favorite ? '取消收藏' : '收藏这题'}" aria-pressed="${favorite}" ${action('favorite', id)}>${icon('star')}</button></div>
     <h2 tabindex="-1" id="question-title">${esc(question.stem)}</h2>
-    ${result ? '' : '<p class="multi-hint">' + (multiple ? '可选多项，选完后统一提交' : '点选即判分') + '</p>'}
+    ${session.finishedAt ? (result ? '' : '<p class="multi-hint">本轮未作答</p>') : result ? '' : exam ? '<p class="multi-hint">交卷前可改答，交卷后统一判分。</p>' : '<p class="multi-hint">' + (multiple ? '可选多项，选完后统一提交' : '点选即判分') + '</p>'}
     <div class="options" role="group" aria-label="答案选项">
       ${question.options.map((option) => {
         const picked = chosen.includes(option.key);
         const variant = result ? expected.includes(option.key) ? ' correct-option' : picked ? ' wrong-option' : '' : picked ? ' picked' : '';
-        return `<button type="button" class="option${variant}" data-choice="${option.key}" ${action('choose', option.key)} aria-pressed="${picked}" ${result ? 'disabled' : ''}>
+        return `<button type="button" class="option${variant}" data-choice="${option.key}" ${action('choose', option.key)} aria-pressed="${picked}" ${result || session.finishedAt ? 'disabled' : ''}>
           <span class="option-key">${option.key}</span><span>${esc(option.text)}</span>
           ${result && variant ? icon(variant === ' correct-option' ? 'check' : 'cross', 'option-status') : ''}</button>`;
       }).join('')}
     </div>
-    <div id="answer-feedback" aria-live="polite">${result ?
+    <div id="answer-feedback" aria-live="polite">${session.finishedAt && !result ? '<p>正确答案　'+esc(expected.join('、'))+'</p>' : result ?
       `<div class="feedback ${result.correct ? 'success' : 'error'}"><strong>${icon(result.correct ? 'check' : 'alert')}${result.correct ? '回答正确' : '回答有误'}</strong>
         <p>正确答案　${esc(answers.map((o) => o.key).join('、') || expected.join('、'))}</p>
         ${question.explanation ? `<p class="explanation">${esc(question.explanation)}</p>` : ''}</div>` : ''}</div>
     <footer class="practice-footer">${button('上一题', 'previous', { glyph: 'back', variant: 'secondary', disabled: session.index === 0 })}
-      <div>${result ? button(session.index === total - 1 ? '查看本轮结果' : '下一题', 'next', { glyph: 'arrow', variant: 'primary', more: 'id="main-practice-action"' })
+      <div>${session.finishedAt ? button('返回结果','show-summary',{variant:'secondary'}) + button('下一题','next',{variant:'primary',disabled:session.index+1===total})
+        : exam ? button(session.index === total-1 ? '交卷' : '下一题','next',{variant:'primary',more:'id="main-practice-action"'})
+        : result ? button(session.index === total - 1 ? '查看本轮结果' : '下一题', 'next', { glyph: 'arrow', variant: 'primary', more: 'id="main-practice-action"' })
         : button('跳过', 'next', { variant: 'quiet' }) + (multiple ? button('提交答案', 'submit-answer', { glyph: 'check', variant: 'primary', disabled: !chosen.length || Boolean(problems(question).length), more: 'id="main-practice-action"' }) : '')}</div></footer>
-  </section>${side}</div><p class="keyboard-note">键盘 A–H 选项 · Enter ${multiple && !result ? '提交多选答案' : '进入下一题'}</p>`;
+  </section>${side}</div><p class="keyboard-note">键盘 A–H 选项 · Enter ${exam ? session.index+1===total ? '交卷' : '下一题' : multiple && !result ? '提交多选答案' : '进入下一题'}</p>`;
 }
 
 function summary(state) {
   const session = state.session;
+  if (session.mode === 'exam') return examReport(state,session);
   const results = Object.values(session.results);
   const right = results.filter((answer) => answer.correct).length;
   const wrong = results.length - right;
   const title = esc(session.title);
-  return `${heading('本轮练习结束', session.title, link('回到总览', '#home', '', 'secondary'))}
+  return `${heading('本轮练习结束', session.title)}
     <section class="panel summary-panel" aria-label="${title}练习结果">
       <dl class="metrics"><div><dt>本轮正确率</dt><dd>${percent(right, results.length)}</dd></div>
         <div><dt>答对</dt><dd>${right}<small>题</small></dd></div>
@@ -330,8 +423,8 @@ function summary(state) {
       <div class="summary-actions">${session.planUrl && state.plans.has(planKey(session.bankId)) && remainingPlan(state.plans.get(planKey(session.bankId)),state).ids.length ? button("继续刷后续题目","advance-plan",{variant:"primary"}) : ""}${session.planUrl ? link('返回学习计划', session.planUrl, 'calendar', 'secondary') : ''}
         ${button('再刷一遍', 'retry-round', { glyph: 'repeat', variant: 'secondary' })}
         ${button('重练本轮错题', 'round-mistakes', { glyph: 'repeat', variant: 'primary', disabled: !wrong })}
-        ${session.bankId ? link('查看题库', bankLink(session.bankId), 'books', 'secondary') : link('我的题库', '#library', 'books', 'secondary')}</div>
-    </section>`;
+        ${session.bankId ? link('查看题库', bankLink(session.bankId), 'books', 'secondary') : ''}</div>
+    </section>${answerPanel(state,session)}`;
 }
 
 export function backup(state) {
@@ -357,12 +450,12 @@ function todayStrip(state) {
 }
 
 function planEntries(state, work, plan) {
-  const page = Math.min(state.planPage ?? 0, Math.floor((work.ids.length - 1) / 10));
-  return `<ol class="day-list" start="${page * 10 + 1}">${work.ids.slice(page * 10, page * 10 + 10).map((id) => {
+  const page = Math.max(0, Math.min(state.planPage ?? 0, Math.floor((work.ids.length - 1) / 10)));
+  return `<ol class="day-list">${work.ids.slice(page * 10, page * 10 + 10).map((id,offset) => {
     const { bank, question } = state.byQuestion.get(id);
     const done = completed(plan,id,state);
-    return `<li><div><small>${esc(bank.title)} · ${esc(TYPES[question.type])}</small>
-      <p>${esc(question.stem)}</p></div><span>${done ? tag('已刷', 'day-done') : '未刷'}</span></li>`;
+    return `<li><button type="button" class="day-target" ${action("day-target",id)}><b>${page*10+offset+1}</b><span><small>${esc(bank.title)} · ${esc(TYPES[question.type])}</small>
+      <strong>${esc(question.stem)}</strong></span><span>${done ? tag('已刷', 'day-done') : '未刷'}</span></button></li>`;
   }).join('')}</ol>${paginate(page, work.ids.length, 10, 'plan-page')}`;
 }
 
@@ -386,7 +479,7 @@ function dayActions(state, plan, date, work) {
   return `<div class="day-actions">
     ${resume ? button('继续当天练习','resume-mode',{value:planKey(plan.bankId),variant:'primary'}) : ''}
     ${!resume && partial ? button('练剩下的 ' + work.pending.length + ' 题', 'plan-practice', { value: 'pending', variant: 'primary' }) : ''}
-    ${button(work.done === work.ids.length ? '再刷一遍' : '顺序刷题', 'plan-practice', { value: 'sequence', variant: resume || partial ? 'secondary' : 'primary' })}
+    ${resume ? '' : button(work.done === work.ids.length ? '再刷一遍' : '顺序刷题', 'plan-practice', { value: 'sequence', variant: resume || partial ? 'secondary' : 'primary' })}
     ${button('随机刷题', 'plan-practice', { value: 'shuffle', glyph: 'shuffle', variant: 'secondary' })}</div>`;
 }
 

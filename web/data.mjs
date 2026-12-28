@@ -1,3 +1,4 @@
+import { paperScore, examScope } from './exam.mjs';
 import { fingerprint, normalizeQuestion, problems, MAX_QUESTIONS } from './parse.mjs';
 
 import { localDay, dayCount, planKey } from './plan.mjs';
@@ -62,14 +63,16 @@ export async function initialize() {
 }
 
 export function slot(row) {
+  if (row.mode === 'exam') return examScope(row.bankId);
   if (row.planUrl) return planKey(row.bankId);
   return ['sequence','shuffle'].includes(row.mode) ? row.mode : 'review';
 }
 
 export function load() {
   return transaction(['banks', 'marks', 'session', 'settings'], 'readonly', async ({ banks, marks, session, settings }) => {
-    const [bankRows, markRows, rounds, configs] = await Promise.all([
-      read(banks.getAll()), read(marks.getAll()), read(session.getAll()), read(settings.getAll(IDBKeyRange.bound('plan:', 'plan:\uffff')))
+    const [bankRows, markRows, rounds, configs, exams] = await Promise.all([
+      read(banks.getAll()), read(marks.getAll()), read(session.getAll()), read(settings.getAll(IDBKeyRange.bound('plan:', 'plan:\uffff'))),
+      read(settings.getAll(IDBKeyRange.bound('exam-log:', 'exam-log:\uffff')))
     ]);
     bankRows.sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh-CN'));
     const plans = new Map(configs.filter((row) => row.id.startsWith('plan:')).map((row) => [row.id, row]));
@@ -77,7 +80,8 @@ export function load() {
     const current = rounds.sort((a,b) => (b.touched ?? b.startedAt) - (a.touched ?? a.startedAt))[0];
     const byId = new Map(markRows.map(row => [row.id,row]));
     for (const plan of plans.values()) plan.done ??= plan.ids.filter(id => byId.get(id)?.lastAt >= plan.createdAt);
-    return { sessions, plans, banks: bankRows, marks:byId, session: current ?? null };
+    exams.sort((a,b) => a.round - b.round);
+    return { exams, sessions, plans, banks: bankRows, marks:byId, session: current ?? null };
   });
 }
 
@@ -138,7 +142,7 @@ export function removeBank(bank) {
     const removed = new Set(existing.questions.map((question) => question.id));
     const ids = current.ids.filter((id) => !removed.has(id));
     if (ids.length === current.ids.length) continue;
-    if (ids.length === 0) {
+    if (ids.length === 0 || current.mode === 'exam') {
       session.delete(current.id);
       continue;
     }
@@ -169,8 +173,29 @@ export function saveSession(next, expected, grade) {
     if (existing?.rev !== expected) throw new UpdatedElsewhere();
     const saved = { ...next, id: key, touched: Date.now(), rev: newId() };
     if (existing && existing.id !== key) session.delete(existing.id);
-    session.put(saved);
     let mark, plan;
+    if (saved.mode === 'exam' && saved.finishedAt && !existing?.finishedAt) {
+      if (!existing || existing.startedAt !== saved.startedAt) throw new UpdatedElsewhere();
+      const entries = new Map(existing.cards.map(card => [card.question.id,card]));
+      const { score, results } = paperScore(existing, entries);
+      const record = {
+        id:'exam-log:' + newId(), bankId:existing.bankId || '', title:existing.title,
+        ids:existing.ids, round:saved.finishedAt, score, answered:existing.ids.filter(id=>existing.drafts[id]?.length).length
+      };
+      const existingMarks = await Promise.all(existing.ids.map(id => read(marks.get(id))));
+      for (const [i,id] of existing.ids.entries()) {
+        const entry = existingMarks[i] ?? blankMark(id);
+        entry.attempts += 1;
+        entry.correct += Number(results[id].correct);
+        entry.needsReview = !results[id].correct;
+        entry.lastAt = saved.finishedAt;
+        marks.put(entry);
+      }
+      settings.add(record);
+      const submitted = { ...saved, results, score };
+      session.put(submitted);
+      return { session: submitted, record };
+    }
     if (grade) {
       const [bank, previous] = await Promise.all([read(banks.get(grade.bankId)), read(marks.get(grade.id))]);
       if (!bank?.questions.some((question) => question.id === grade.id)) throw new UpdatedElsewhere();
@@ -190,6 +215,7 @@ export function saveSession(next, expected, grade) {
         }
       }
     }
+    session.put(saved);
     return { session: saved, mark, plan };
   });
 }
@@ -199,6 +225,7 @@ export function backupData(workspace) {
     format: 'tixu-backup', version: 1, exportedAt: new Date().toISOString(),
     banks: workspace.banks.map(({ id, title, source, createdAt, questions }) => ({ id, title, source, createdAt, questions })),
     marks: [...workspace.marks.values()],
+    exams: workspace.exams,
     plans: Array.from(workspace.plans.values(), ({ bankId, start, end, ids, createdAt, done, auto, anchor, history }) =>
       ({ bankId, start, end, ids, createdAt, done, auto, anchor, history }))
   };
@@ -281,6 +308,16 @@ export function mergeBackup(value) {
         auto: plan.auto === true, anchor: dayCount(plan.anchor, plan.end) ? plan.anchor : plan.start, rev: newId() });
       occupied.add(id);
       importedPlans += 1;
+    }
+    for (const row of Array.isArray(value.exams) ? value.exams : []) {
+      if (typeof row?.id !== 'string' || !row.id.startsWith('exam-log:') || !validBackupId(row.id.slice(9)) ||
+          occupied.has(row.id) || typeof row.title !== 'string' || typeof row.bankId !== 'string' ||
+          (row.bankId && !bankIds.has(row.bankId)) || !Number.isInteger(row.score) || row.score < 0 || row.score > 25 ||
+          !Number.isSafeInteger(row.round) || row.round <= 0 || !Array.isArray(row.ids) || row.ids.length !== 20) continue;
+      const ids = row.ids.map(id => restored.get(id)).filter(id => id && (!row.bankId || owners.get(id) === row.bankId));
+      if (new Set(ids).size !== 20) continue;
+      settings.add({id:row.id,bankId:row.bankId,title:row.title.slice(0,110),ids,round:row.round,score:row.score});
+      occupied.add(row.id);
     }
     return { importedBanks, importedMarks, importedPlans };
   });

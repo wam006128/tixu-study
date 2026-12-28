@@ -1,9 +1,10 @@
+import { drawExam, examPool, examUrl, examScope } from './exam.mjs';
 import { sourceFile, slot, backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, savePlan, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
 import { remainingPlan, addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
 import { importFile } from './files.mjs';
 import { answerSignature, CHOICES, fingerprint, MAX_QUESTIONS, normalizeQuestion, parseText, problems, TYPES } from './parse.mjs';
 import { action, bankLink, button, empty, esc, icon, link, tally } from './ui.mjs';
-import { backup, bankQuestions, bankView, home, importView, library, mobileHead, navigation, practice, review, schedule } from './views.mjs';
+import { examView, backup, bankQuestions, bankView, home, importView, library, mobileHead, navigation, practice, review, schedule } from './views.mjs';
 
 const main = document.querySelector('main');
 const rail = document.querySelector('#rail');
@@ -12,7 +13,7 @@ const toast = document.querySelector('#toast');
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('tixu-update') : null;
 const state = {
   banks: [], marks: new Map(), session: null, byQuestion: new Map(), bankStats: new Map(), totals: {},
-  route: { page: 'home' }, list: { query: '', filter: '', page: 0 }, reviewPage: 0, gridPage: null,
+  route: { page: 'home' }, list: { query: '', filter: '', page: 0 }, reviewPage: 0, reviewIndex: null,
   intake: { tab: 'file', paste: '', preview: null, running: false, status: '', errors: [] }
 };
 let loaded = false;
@@ -69,6 +70,7 @@ function render({ keepFocus = false } = {}) {
     case 'mistakes':
     case 'favorites': view = review(state, page); break;
     case 'import': view = importView(state); break;
+    case 'exam': view = examView(state); break;
     case 'plan': view = schedule(state); break;
     case 'practice': view = practice(state); break;
     case 'backup': view = backup(state); break;
@@ -87,7 +89,7 @@ function onRoute() {
   if (state.route.page !== page || state.route.id !== id) {
     state.list = { query: '', filter: '', page: 0 };
     state.reviewPage = 0;
-    state.gridPage = null;
+    state.reviewIndex = null;
   }
   state.route = { page: page || 'home', id, day };
   state.planPage = 0;
@@ -127,6 +129,18 @@ function publish() {
   channel?.postMessage('updated');
 }
 
+let queuedJump = null;
+
+function queueJump(index) {
+  const round = state.session;
+  if (!round || !Number.isSafeInteger(index) || index < 0 || index >= round.ids.length) return;
+  if (busy) {
+    queuedJump = { index, startedAt:round.startedAt };
+    return;
+  }
+  void write(() => jump(index));
+}
+
 async function write(run, initiator) {
   if (busy) return;
   busy = true;
@@ -142,6 +156,11 @@ async function write(run, initiator) {
   } finally {
     busy = false;
     if (initiator?.isConnected) initiator.disabled = false;
+    const pending = queuedJump;
+    queuedJump = null;
+    if (pending && !modal.open && state.route.page === 'practice' && state.session?.startedAt === pending.startedAt) {
+      queueJump(pending.index);
+    }
     if (refreshNext && !modal.open) {
       refreshNext = false;
       void afterExternal();
@@ -330,15 +349,21 @@ function addQuestion(bank) {
   }, '新增题目');
 }
 
-function manageBank(bank) {
+function shareOptions(bank) {
   if (!bank) return;
-  openDialog('题库管理', `<label>题库名称<input name="title" maxlength="80" required value="${esc(bank.title)}"></label>
-    <div class="dialog-tools">${button('保存题库', 'export-bank', { value: bank.id, glyph: 'download', variant: 'secondary' })}
-    ${button('分享文本版','share-text',{value:bank.id,variant:'secondary'})}
-    ${button('分享题库','share-bank',{value:bank.id,variant:'secondary'})}
+  openDialog('分享与原件', `<p class="share-name">${esc(bank.title)}</p><div class="dialog-tools">
+    ${button('分享文本 TXT','share-text',{value:bank.id,variant:'secondary'})}
+    ${button('分享题库 JSON','share-bank',{value:bank.id,variant:'secondary'})}
     ${(bank.files ?? []).map(file => '<div class="file-line"><span>'+esc(file.name)+'</span>'+
       button('保存原件','save-source',{value:file.id,variant:'secondary'})+
       button('分享原件','share-source',{value:file.id,variant:'secondary'})+'</div>').join('')}
+    </div>`,null);
+}
+
+function manageBank(bank) {
+  if (!bank) return;
+  openDialog('题库管理', `<label>题库名称<input name="title" maxlength="80" required value="${esc(bank.title)}"></label>
+    <div class="dialog-tools">
     ${button('删除题库', 'delete-bank-confirm', { value: bank.id, glyph: 'trash', variant: 'danger-text' })}</div>`, async (form) => {
     const title = String(form.get('title')).trim();
     if (!title) throw new Error('题库名称不能为空。');
@@ -355,9 +380,7 @@ function configure(bank) {
   if (!bank) return;
   const ready = bank.questions.filter((question) => !problems(question).length);
   const topics = [...new Set(ready.map((question) => question.topic).filter(Boolean))];
-  const current = state.session && !state.session.finishedAt && state.session.bankId === bank.id;
-  openDialog('练习设置', `${current ? link('继续未完成的练习', '#practice', 'arrow', 'secondary resume-link') : ''}
-    <div class="edit-grid"><label>练习顺序<select name="mode"><option value="sequence">顺序练习</option><option value="shuffle">随机练习</option></select></label>
+  openDialog('练习设置', `<div class="edit-grid"><label>练习顺序<select name="mode"><option value="sequence">顺序练习</option><option value="shuffle">随机练习</option></select></label>
       <label>题目数量<select name="count"><option value="all">全部</option><option value="10">10 题</option><option value="20">20 题</option><option value="50">50 题</option></select></label></div>
     <div class="edit-grid"><label>题型<select name="type"><option value="">全部题型</option>
       ${Object.entries(TYPES).map(([key, title]) => `<option value="${key}">${title}</option>`).join('')}</select></label>
@@ -374,26 +397,44 @@ function configure(bank) {
 async function startRound(ids, options, confirmed = false) {
   if (!ids.length) throw new Error('这个范围没有可练习的题目。');
   const previous = state.sessions.get(slot(options));
+  if (options.mode === 'exam' && previous && !previous.finishedAt) {
+    await persistSession(previous);
+    go('#practice');
+    return;
+  }
   if (!confirmed && previous && !previous.finishedAt && (!options.epoch || previous.epoch === options.epoch)) {
+    if (options.index !== undefined && (previous.planUrl || previous.bankId === options.bankId)) {
+      // Keep submitted answers and drafts when opening another question from the list.
+      const merged = [...new Set([...previous.ids, ...ids])];
+      const updated = { ...previous, ids:merged, index:merged.indexOf(ids[options.index]) };
+      if (options.planUrl) Object.assign(updated,{planUrl:options.planUrl,title:options.title});
+      await persistSession(updated);
+      go('#practice');
+      requestAnimationFrame(focusQuestion);
+      return;
+    }
     openDialog('开始新练习？', `<p>还在进行的「${esc(previous.title)}」会结束。已提交的答案仍计入学习记录。</p>
       ${button('继续原进度', 'resume-mode', { value:slot(options),variant:'secondary' })}`,
     () => startRound(ids, options, true), '开始新练习');
     return;
   }
-  const session = { ...options, ids, index: 0, drafts: {}, results: {}, startedAt: Date.now(), finishedAt: null };
+  const session = { ...options, ids, index: options.index ?? 0, drafts: {}, results: {}, startedAt: Date.now(), finishedAt: null };
   await persistSession(session);
   closeDialog();
-  state.gridPage = null;
+  state.reviewIndex = null;
   go('#practice');
-  requestAnimationFrame(() => document.querySelector('#question-title')?.focus({ preventScroll: true }));
+  requestAnimationFrame(focusQuestion);
 }
 
 async function persistSession(session, grade) {
   const previous = state.sessions.get(slot(session));
-  const result = await saveSession({ ...session, id:previous?.id }, session.rev ?? previous?.rev, grade);
+  const result = await saveSession({ ...session, id: previous?.id }, session.rev ?? previous?.rev, grade);
   state.session = result.session;
   state.sessions.set(slot(session), result.session);
   if (result.plan) state.plans.set(result.plan.id, result.plan);
+  if (result.record) {
+    await refresh();
+  }
   if (result.mark) {
     state.marks.set(result.mark.id, result.mark);
     countStats();
@@ -404,16 +445,27 @@ async function persistSession(session, grade) {
 async function choose(key) {
   const session = state.session;
   const id = session?.ids[session.index];
-  const q = state.byQuestion.get(id)?.question;
+  const q = session?.cards?.[session.index]?.question ?? state.byQuestion.get(id)?.question;
   if (!q?.options.some((option) => option.key === key) || session.finishedAt || session.results[id]) return;
-  if (q.type !== 'multiple') return submitAnswer([key]);
+  if (session.mode !== 'exam' && q.type !== 'multiple') return submitAnswer([key]);
   const previous = session.drafts[id] || [];
-  const selection = previous.includes(key) ? previous.filter((choice) => choice !== key) : [...previous, key];
+  const selection = session.mode === 'exam' && q.type !== 'multiple' ? [key]
+    : previous.includes(key) ? previous.filter((choice) => choice !== key) : [...previous, key];
   await persistSession({ ...session, drafts: { ...session.drafts, [id]: selection } });
   for (const option of main.querySelectorAll('.option')) {
     const selected = selection.includes(option.dataset.choice);
     option.classList.toggle('picked', selected);
     option.setAttribute('aria-pressed', String(selected));
+  }
+  if (session.mode === 'exam') {
+    const dst = main.querySelector('.jump[aria-current]');
+    const filled = selection.length > 0;
+    dst?.classList.toggle('draft',filled);
+    dst?.setAttribute('aria-label', '第 ' + (session.index+1) + ' 题，' + (filled ? '已选' : '未答'));
+    const done = Object.values(state.session.drafts).filter(row => row.length).length;
+    main.querySelector('.answer-head span').textContent = '已答 ' + done + ' / 20';
+    main.querySelector('.answer-panel progress').value = done;
+    return;
   }
   const submit = main.querySelector('#main-practice-action');
   if (submit) submit.disabled = !selection.length || Boolean(problems(q).length);
@@ -421,6 +473,7 @@ async function choose(key) {
 
 async function submitAnswer(selection) {
   const session = state.session;
+  if (session?.mode === 'exam') return;
   const id = session?.ids[session.index];
   const { question, bank } = state.byQuestion.get(id) ?? {};
   if (!question || session.finishedAt || session.results[id]) return;
@@ -438,16 +491,38 @@ async function submitAnswer(selection) {
 
 async function jump(index) {
   const session = state.session;
-  if (!session || session.finishedAt || index < 0 || index >= session.ids.length || index === session.index) return;
-  await persistSession({ ...session, index });
-  state.gridPage = null;
+  if (!session || !Number.isInteger(index) || index < 0 || index >= session.ids.length) return;
+  if (session.finishedAt) {
+    state.reviewIndex = index;
+  } else if (index !== session.index) {
+    await persistSession({ ...session, index });
+  }
   render();
+  focusQuestion();
+}
+
+function focusQuestion() {
   const heading = document.querySelector('#question-title');
   heading?.focus({ preventScroll: true });
-  document.querySelector('#question-card')?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  const card = document.querySelector('#question-card');
+  if (card) card.scrollIntoView({ block: 'start', behavior: 'instant' });
+  const current = document.querySelector('.answer-grid [aria-current]');
+  if (current) {
+    const grid = current.parentElement;
+    grid.scrollTop = current.offsetTop - (grid.clientHeight - current.offsetHeight) / 2;
+  }
 }
 
 function confirmFinish() {
+  if (state.session?.mode === 'exam') {
+    if (state.session.finishedAt) return;
+    const pending = state.session.ids.filter(id => !state.session.drafts[id]?.length);
+    const body = pending.length ? '还有 '+pending.length+' 题未答，按 0 分计。' : '20 题均已作答。';
+    openDialog('确认交卷？','<p>'+body+'交卷后统一评分，成绩将计入本题库的模考记录。</p>'+
+      (pending.length ? button('去第一道未答题','exam-pending',{variant:'secondary'}) : ''),
+      finishRound, '确认交卷');
+    return;
+  }
   const session = state.session;
   if (!session || session.finishedAt) return;
   const missing = session.ids.length - Object.keys(session.results).length;
@@ -570,7 +645,7 @@ async function advancePlan(bankId = state.session.bankId ?? '') {
     title:'日程刷题 · 提前练习',planUrl:planLink(bankId,left.start)});
 }
 
-async function dailyRound(order) {
+async function dailyRound(order, targetId) {
   const bankId = state.route.id || '';
   const plan = state.plans.get(planKey(bankId));
   if (!plan) return;
@@ -583,7 +658,9 @@ async function dailyRound(order) {
   const date = addDays(plan.start, index);
   const work = dailyWork(plan, index, state);
   const ids = order === 'pending' ? work.pending : order === 'shuffle' ? shuffled(work.ids) : work.ids;
-  await startRound(ids, { epoch:plan.createdAt, mode: order === 'shuffle' ? 'shuffle' : 'sequence', bankId: bankId || undefined,
+  if (targetId && !ids.includes(targetId)) throw new Error('日程已更新，请重新选题。');
+  const offset = targetId ? ids.indexOf(targetId) : undefined;
+  await startRound(ids, { index:offset, epoch:plan.createdAt, mode: order === 'shuffle' ? 'shuffle' : 'sequence', bankId: bankId || undefined,
     title: (activeBank()?.title ?? '全部题库') + ' · ' + date.slice(5) + ' 练习', planUrl: planLink(bankId, date) });
 }
 
@@ -635,7 +712,53 @@ function copyAnswerText(id) {
   return sendFile(new File([text], '题库.txt', {type:'text/plain'}), true);
 }
 
+async function beginExam(bankId) {
+  const bank = state.banks.find(item => item.id === bankId);
+  if (bankId && !bank) throw new UpdatedElsewhere();
+  const ids = drawExam(examPool(state.banks,state.exams,bankId),shuffled);
+  const cards = ids.map(id => {
+    const {bank,question} = state.byQuestion.get(id);
+    return {bank:{id:bank.id,title:bank.title},question};
+  });
+  await startRound(ids, { mode:'exam', bankId, title:bank?.title ?? '全部题库', cards });
+}
+
 const actions = {
+  'exam-center': bankId => go(examUrl(bankId)),
+  'begin-exam': beginExam,
+  'exam-pending': () => {
+    closeDialog();
+    return jump(state.session.ids.findIndex(id => !state.session.drafts[id]?.length));
+  },
+  'exam-results': key => {
+    const row = state.sessions.get(key);
+    if (!row?.finishedAt) throw new UpdatedElsewhere();
+    state.reviewIndex = null;
+    state.session = row;
+    go('#practice');
+  },
+  'practice-from': async id => {
+    const bank = activeBank();
+    if (!bank) return;
+    const ids = readyIds(state, bank.id);
+    const index = ids.indexOf(id);
+    if (index < 0) throw new Error('请先校对这道题。');
+    await startRound(ids, { index, mode:'sequence', bankId:bank.id, title:bank.title });
+  },
+  'show-grid': () => {
+    const target = document.querySelector('.answer-grid [aria-current]');
+    if (target) {
+      target.scrollIntoView({block:'center',behavior:'instant'});
+      target.focus({preventScroll:true});
+    }
+  },
+  'show-summary': () => {
+    state.reviewIndex = null;
+    render();
+    window.scrollTo(0, 0);
+    main.focus({ preventScroll:true });
+  },
+  'share-options': id => shareOptions(state.banks.find(row=>row.id === id)),
   'share-text': copyAnswerText,
   'share-source': id => originalFile(id,true),
   'save-source': id => originalFile(id,false),
@@ -657,14 +780,16 @@ const actions = {
     const row = state.sessions.get(key);
     if (!row) throw new UpdatedElsewhere();
     await persistSession(row);
-    state.gridPage=null;
+    state.reviewIndex = null;
     closeDialog();
     go('#practice');
+    requestAnimationFrame(focusQuestion);
   },
   'sequence-all': () => startRound(readyIds(state,''),{mode:'sequence',title:'全部题库'}),
   'set-plan': planSetup,
   'clear-plan': clearPlan,
-  'plan-practice': dailyRound,
+  'plan-practice': order => dailyRound(order),
+  'day-target': id => dailyRound('sequence',id),
   'plan-page': (value) => { state.planPage = Number(value); render({ keepFocus: true }); },
   'shuffle-now': async (bankId) => {
     const bank = state.banks.find((item) => item.id === bankId);
@@ -679,7 +804,6 @@ const actions = {
   'preview-page': (value) => { state.intake.preview.page = Number(value); render({ keepFocus: true }); },
   'bank-page': (value) => { state.list.page = Number(value); render({ keepFocus: true }); },
   'review-page': (value) => { state.reviewPage = Number(value); render({ keepFocus: true }); },
-  'grid-page': (value) => { state.gridPage = Number(value); render({ keepFocus: true }); },
   'remove-preview': (value) => { state.intake.preview.questions.splice(Number(value), 1); render({ keepFocus: true }); },
   'edit-preview': (value) => {
     const question = state.intake.preview.questions[value];
@@ -742,9 +866,8 @@ const actions = {
   },
   choose,
   'submit-answer': () => submitAnswer(),
-  jump: (value) => jump(Number(value)),
-  previous: () => jump(state.session.index - 1),
-  next: () => state.session.index + 1 === state.session.ids.length ? confirmFinish() : jump(state.session.index + 1),
+  previous: () => jump((state.reviewIndex ?? state.session.index) - 1),
+  next: () => state.session.finishedAt ? jump(state.reviewIndex + 1) : state.session.index + 1 === state.session.ids.length ? confirmFinish() : jump(state.session.index + 1),
   'finish-confirm': confirmFinish,
   'export-backup': presentBackup,
   'read-backup': () => document.querySelector('#backup-file')?.click()
@@ -752,6 +875,10 @@ const actions = {
 
 document.addEventListener('click', (event) => {
   const trigger = event.target.closest('[data-action]');
+  if (trigger?.dataset.action === 'jump' && !trigger.disabled) {
+    queueJump(Number(trigger.dataset.value));
+    return;
+  }
   if (trigger && !trigger.disabled && !busy) {
     const handler = actions[trigger.dataset.action];
     if (handler) {
@@ -761,7 +888,6 @@ document.addEventListener('click', (event) => {
       else handler(trigger.dataset.value);
     }
   }
-  if (event.target.closest('.resume-link')) closeDialog();
 });
 
 document.addEventListener('submit', (event) => {
@@ -769,6 +895,9 @@ document.addEventListener('submit', (event) => {
   const form = new FormData(event.target);
   const submitter = event.submitter;
   switch (event.target.id) {
+    case 'locate-number':
+      queueJump(Number(form.get('number')) - 1);
+      break;
     case 'dialog-form':
       if (dialogSubmit) void write(() => dialogSubmit(form), submitter);
       break;
@@ -835,6 +964,7 @@ document.addEventListener('toggle', (event) => {
 document.addEventListener('change', async (event) => {
   const target = event.target;
   if (target.id === 'plan-scope') go(planLink(target.value));
+  if (target.id === 'exam-scope') go(examUrl(target.value));
   if (target.id === 'plan-date' && target.value && target.validity.valid) go(planLink(state.route.id, target.value));
   if (target.id === 'bank-filter') {
     state.list.filter = target.value;
@@ -891,7 +1021,7 @@ for (const eventName of ['dragover', 'dragleave', 'drop']) {
 }
 
 window.addEventListener('keydown', (event) => {
-  if (state.route.page !== 'practice' || modal.open || busy || event.altKey || event.metaKey || event.ctrlKey || event.isComposing || event.repeat) return;
+  if (state.route.page !== 'practice' || modal.open || busy || state.session?.finishedAt || event.altKey || event.metaKey || event.ctrlKey || event.isComposing || event.repeat) return;
   if (event.target.closest?.('input, textarea, select, [contenteditable]')) return;
   const key = event.key.toUpperCase();
   if (key.length === 1 && CHOICES.includes(key)) {
