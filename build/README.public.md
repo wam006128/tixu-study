@@ -8,12 +8,16 @@
 
 | 平台 | 安装包 | 运行环境 |
 | --- | --- | --- |
-| Android | TiXu-Android-1.3.0.apk | Android 8.0 或更新版本，使用系统 WebView |
-| Windows | TiXu-Windows-x64-1.3.0-Setup.exe | Windows 10 或 11 x64，使用 .NET Framework 4.8 和 WebView2 Runtime |
+| Android | TiXu-Android-1.4.0.apk | Android 8.0 或更新版本，使用系统 WebView |
+| Windows | TiXu-Windows-x64-1.4.0-Setup.exe | Windows 10 或 11 x64，使用 .NET Framework 4.8 和 WebView2 Runtime |
 
 Windows 如果提示缺少运行时，可从 Microsoft 获取 WebView2。 [WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/)
 
-## 1.3.0 更新
+## 1.4.0 更新
+
+- 错题连续答对 3 次后移出。连对 1 次、2 次后分别安排在 1 天、3 天后复习，也可以提前重练。题库里可按未学习、易错、熟悉和已掌握筛选。
+- 「新一轮选项乱序」独立于题目顺序，新开练习和模考生效。判断题和识别到选项位置依赖的题目保留原序。
+- 模考页显示单选和多选覆盖量，点击历次成绩可按当时的题目、选项顺序和作答回看。旧版只有成绩的场次标注为「仅成绩」。
 
 - 模拟考只抽选择题，15 道单选各 1 分，5 道多选各 2 分，全选对才得分。优先抽取考得少的题。交卷后可回看试卷，每次得分保存在本机，同一范围连续 5 次满分达成目标。
 
@@ -37,10 +41,10 @@ Windows 如果提示缺少运行时，可从 Microsoft 获取 WebView2。 [WebVi
 
 ## 在 Android 应用里接入
 
-从同版本发布页下载 TiXu-Study-1.3.0.aar，放入宿主项目的 app/libs 目录。在 app/build.gradle.kts 的 dependencies 中加入以下一行。
+从同版本发布页下载 TiXu-Study-1.4.0.aar，放入宿主项目的 app/libs 目录。在 app/build.gradle.kts 的 dependencies 中加入以下一行。
 
 ```kotlin
-implementation(files("libs/TiXu-Study-1.3.0.aar"))
+implementation(files("libs/TiXu-Study-1.4.0.aar"))
 ```
 
 在宿主 Activity 的菜单点击事件里指定页面。下面一行打开学习计划。

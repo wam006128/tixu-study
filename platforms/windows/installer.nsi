@@ -15,10 +15,10 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-VIProductVersion "1.3.0.0"
+VIProductVersion "1.4.0.0"
 VIAddVersionKey /LANG=2052 "ProductName" "题序"
 VIAddVersionKey /LANG=2052 "FileDescription" "题序安装程序"
-VIAddVersionKey /LANG=2052 "FileVersion" "1.3.0"
+VIAddVersionKey /LANG=2052 "FileVersion" "1.4.0"
 
 Section "题序"
   SetShellVarContext current
@@ -29,7 +29,7 @@ Section "题序"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\题序.lnk" "$INSTDIR\TiXu.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiXu" "DisplayName" "题序"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiXu" "DisplayVersion" "1.3.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiXu" "DisplayVersion" "1.4.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiXu" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiXu" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiXu" "DisplayIcon" "$INSTDIR\TiXu.exe"

@@ -1,4 +1,4 @@
-import { fingerprint, problems } from './parse.mjs';
+import { fingerprint, normalizeQuestion, problems } from './parse.mjs';
 
 export const PAPER_SIZE = 20;
 export const MAX_SCORE = 25;
@@ -72,6 +72,46 @@ export function paperScore(round, byQuestion) {
     results[id] = { chosen, answer, correct };
   }
   return { score, results };
+}
+
+export function coverage(pool) {
+  const count = items => ({ total:items.length, seen:items.filter(item => item.count > 0).length });
+  const single = count(pool.single);
+  const multiple = count(pool.multiple);
+  return {single, multiple, total:single.total + multiple.total, seen:single.seen + multiple.seen};
+}
+
+// A backup may use different question IDs. Rebuild the answer key from the
+// archived questions, never from the current (possibly edited) question bank.
+export function restorePaper(paper, record, owners) {
+  if (!Array.isArray(paper?.cards) || paper.cards.length !== PAPER_SIZE) return null;
+  const cards = [];
+  const drafts = {};
+  const orders = {};
+  for (const [index, id] of record.ids.entries()) {
+    const card = paper.cards[index];
+    if (!card?.question || !Array.isArray(card.question.options)) return null;
+    const original = card.question.id;
+    if (original !== paper.ids?.[index] || card.bank?.id !== owners.get(id)) return null;
+    const question = { ...normalizeQuestion(card.question), id };
+    if (problems(question).length || question.type !== (index < 15 ? 'single' : 'multiple')) return null;
+    const keys = question.options.map(item => item.key);
+    const selected = paper.drafts?.[original] ?? [];
+    if (!Array.isArray(selected) || selected.length > keys.length || new Set(selected).size !== selected.length ||
+        !selected.every(key => keys.includes(key))) return null;
+    const order = paper.orders?.[original];
+    if (order !== undefined) {
+      if (typeof order !== 'string' || order.length !== keys.length || !keys.every(key => order.includes(key))) return null;
+      orders[id] = order;
+    }
+    drafts[id] = selected;
+    const bank = {id:owners.get(id), title:String(card.bank.title ?? '').slice(0,80)};
+    cards.push({bank, question});
+  }
+  const round = {mode:'exam', bankId:record.bankId, title:record.title, ids:record.ids,
+    cards, orders, drafts, index:0, finishedAt:record.round};
+  const graded = paperScore(round, new Map(cards.map(card => [card.question.id,card])));
+  return graded.score === record.score ? { ...round, ...graded } : null;
 }
 
 export function fullStreak(records) {

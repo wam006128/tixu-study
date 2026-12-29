@@ -1,5 +1,6 @@
 import { drawExam, examPool, examUrl, examScope } from './exam.mjs';
-import { sourceFile, slot, backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, savePlan, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
+import { optionOrders, reviewQueue } from './study.mjs';
+import { sourceFile, slot, setOptionPreference, readPaper, backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, savePlan, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
 import { remainingPlan, addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
 import { importFile } from './files.mjs';
 import { answerSignature, CHOICES, fingerprint, MAX_QUESTIONS, normalizeQuestion, parseText, problems, TYPES } from './parse.mjs';
@@ -56,6 +57,10 @@ function restoreFocus(element) {
   }
 }
 
+function currentRound() {
+  return state.route.page === 'paper' ? state.paper : state.session;
+}
+
 function render({ keepFocus = false } = {}) {
   if (!loaded) return;
   const before = keepFocus ? document.activeElement : null;
@@ -73,6 +78,11 @@ function render({ keepFocus = false } = {}) {
     case 'exam': view = examView(state); break;
     case 'plan': view = schedule(state); break;
     case 'practice': view = practice(state); break;
+    case 'paper':
+      view = state.paper && state.exams.some(row => row.id === state.paper.logId && row.archived)
+        ? practice({ ...state, session:state.paper })
+        : empty('alert', '这次只保留了成绩', '完整试卷已不可用。', link('历次成绩','#exam','calendar','secondary'));
+      break;
     case 'backup': view = backup(state); break;
     default: view = home(state);
   }
@@ -81,7 +91,7 @@ function render({ keepFocus = false } = {}) {
   restoreFocus(before);
 }
 
-function onRoute() {
+async function onRoute() {
   const [page, encoded, day] = location.hash.slice(1).split('/');
   if (page === 'content') return;
   let id;
@@ -91,7 +101,16 @@ function onRoute() {
     state.reviewPage = 0;
     state.reviewIndex = null;
   }
-  state.route = { page: page || 'home', id, day };
+  const route = { page:page || 'home', id, day };
+  state.route = route;
+  state.paper = null;
+  if (page === 'paper' && state.exams.some(row => row.id === id && row.archived)) {
+    main.setAttribute('aria-busy','true');
+    main.replaceChildren();
+    const paper = await readPaper(id).catch(() => null);
+    if (state.route !== route) return;
+    state.paper = paper;
+  }
   state.planPage = 0;
   render();
   window.scrollTo(0, 0);
@@ -132,7 +151,7 @@ function publish() {
 let queuedJump = null;
 
 function queueJump(index) {
-  const round = state.session;
+  const round = currentRound();
   if (!round || !Number.isSafeInteger(index) || index < 0 || index >= round.ids.length) return;
   if (busy) {
     queuedJump = { index, startedAt:round.startedAt };
@@ -158,7 +177,7 @@ async function write(run, initiator) {
     if (initiator?.isConnected) initiator.disabled = false;
     const pending = queuedJump;
     queuedJump = null;
-    if (pending && !modal.open && state.route.page === 'practice' && state.session?.startedAt === pending.startedAt) {
+    if (pending && !modal.open && ['practice','paper'].includes(state.route.page) && currentRound()?.startedAt === pending.startedAt) {
       queueJump(pending.index);
     }
     if (refreshNext && !modal.open) {
@@ -407,6 +426,7 @@ async function startRound(ids, options, confirmed = false) {
       // Keep submitted answers and drafts when opening another question from the list.
       const merged = [...new Set([...previous.ids, ...ids])];
       const updated = { ...previous, ids:merged, index:merged.indexOf(ids[options.index]) };
+      if (previous.orders) updated.orders = optionOrders(merged,state.byQuestion,shuffled,previous.orders);
       if (options.planUrl) Object.assign(updated,{planUrl:options.planUrl,title:options.title});
       await persistSession(updated);
       go('#practice');
@@ -419,6 +439,7 @@ async function startRound(ids, options, confirmed = false) {
     return;
   }
   const session = { ...options, ids, index: options.index ?? 0, drafts: {}, results: {}, startedAt: Date.now(), finishedAt: null };
+  if (state.shuffleOptions) session.orders = optionOrders(ids,state.byQuestion,shuffled);
   await persistSession(session);
   closeDialog();
   state.reviewIndex = null;
@@ -453,7 +474,7 @@ async function choose(key) {
     : previous.includes(key) ? previous.filter((choice) => choice !== key) : [...previous, key];
   await persistSession({ ...session, drafts: { ...session.drafts, [id]: selection } });
   for (const option of main.querySelectorAll('.option')) {
-    const selected = selection.includes(option.dataset.choice);
+    const selected = selection.includes(option.dataset.value);
     option.classList.toggle('picked', selected);
     option.setAttribute('aria-pressed', String(selected));
   }
@@ -490,7 +511,7 @@ async function submitAnswer(selection) {
 }
 
 async function jump(index) {
-  const session = state.session;
+  const session = currentRound();
   if (!session || !Number.isInteger(index) || index < 0 || index >= session.ids.length) return;
   if (session.finishedAt) {
     state.reviewIndex = index;
@@ -664,9 +685,9 @@ async function dailyRound(order, targetId) {
     title: (activeBank()?.title ?? '全部题库') + ' · ' + date.slice(5) + ' 练习', planUrl: planLink(bankId, date) });
 }
 
-function presentBackup() {
+async function presentBackup() {
   const date = new Date().toLocaleDateString('sv-SE');
-  download('题序备份-' + date + '.json', JSON.stringify(backupData(state), null, 2), 'application/json');
+  download('题序备份-' + date + '.json', JSON.stringify(await backupData(state)), 'application/json');
 }
 
 async function sendFile(file, share) {
@@ -730,12 +751,13 @@ const actions = {
     closeDialog();
     return jump(state.session.ids.findIndex(id => !state.session.drafts[id]?.length));
   },
-  'exam-results': key => {
-    const row = state.sessions.get(key);
-    if (!row?.finishedAt) throw new UpdatedElsewhere();
-    state.reviewIndex = null;
-    state.session = row;
-    go('#practice');
+  'toggle-options': async () => {
+    const enabled = !state.shuffleOptions;
+    await setOptionPreference(enabled);
+    state.shuffleOptions = enabled;
+    render({keepFocus:true});
+    publish();
+    tell(enabled ? '新一轮将打乱选项，判断题和依赖顺序的题目保留原序。' : '新一轮将按原序显示选项。');
   },
   'practice-from': async id => {
     const bank = activeBank();
@@ -850,10 +872,10 @@ const actions = {
     await startRound(bank.questions.filter((q) => !problems(q).length).map((q) => q.id), { mode: 'sequence', bankId: id, title: bank.title });
   },
   'review-start': async (kind) => {
-    const isWrong = kind === 'mistakes';
-    const picked = Array.from(state.byQuestion.values()).filter(({ question }) =>
-      state.marks.get(question.id)?.[isWrong ? 'needsReview' : 'favorite'] && !problems(question).length);
-    await startRound(picked.map(({ question }) => question.id), { mode: kind, title: isWrong ? '错题重练' : '收藏练习' });
+    const isWrong = kind !== 'favorites';
+    const today = localDay();
+    const picked = reviewQueue(state,isWrong).filter(item => item.ready && (kind !== 'due' || item.due <= today));
+    await startRound(picked.map(({ question }) => question.id), { mode:isWrong ? 'mistakes' : 'favorites', title:isWrong ? '错题重练' : '收藏练习' });
   },
   'retry-round': async () => {
     const { ids, mode, bankId, title, planUrl } = state.session;
@@ -866,8 +888,8 @@ const actions = {
   },
   choose,
   'submit-answer': () => submitAnswer(),
-  previous: () => jump((state.reviewIndex ?? state.session.index) - 1),
-  next: () => state.session.finishedAt ? jump(state.reviewIndex + 1) : state.session.index + 1 === state.session.ids.length ? confirmFinish() : jump(state.session.index + 1),
+  previous: () => jump((state.reviewIndex ?? currentRound().index) - 1),
+  next: () => currentRound().finishedAt ? jump(state.reviewIndex + 1) : state.session.index + 1 === state.session.ids.length ? confirmFinish() : jump(state.session.index + 1),
   'finish-confirm': confirmFinish,
   'export-backup': presentBackup,
   'read-backup': () => document.querySelector('#backup-file')?.click()

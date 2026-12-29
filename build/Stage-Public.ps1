@@ -8,7 +8,7 @@ if (Test-Path -LiteralPath $target) { throw '请选择一个新的公开源码�
 
 New-Item -ItemType Directory -Path (Join-Path $target 'web/assets'),(Join-Path $target 'tests') -Force | Out-Null
 $web = Join-Path $root 'web'
-$files = @('app.mjs','data.mjs','exam.mjs','document-worker.js','files.mjs','index.html','parse.mjs','plan.mjs','style.css','ui.mjs','views.mjs')
+$files = @('app.mjs','data.mjs','exam.mjs','study.mjs','document-worker.js','files.mjs','index.html','parse.mjs','plan.mjs','style.css','ui.mjs','views.mjs')
 foreach ($name in $files) {
     Copy-Item -LiteralPath (Join-Path $web $name) -Destination (Join-Path $target 'web')
 }
@@ -22,6 +22,7 @@ foreach ($name in @('server.mjs','start.cmd')) {
 }
 Copy-Item -LiteralPath (Join-Path $root 'tests/import.test.mjs') -Destination (Join-Path $target 'tests')
 Copy-Item -LiteralPath (Join-Path $root 'tests/plan.test.mjs') -Destination (Join-Path $target 'tests')
+Copy-Item -LiteralPath (Join-Path $root 'tests/study.test.mjs') -Destination (Join-Path $target 'tests')
 Copy-Item -LiteralPath (Join-Path $root 'tests/exam.test.mjs') -Destination (Join-Path $target 'tests')
 Copy-Item -LiteralPath (Join-Path $root 'build/README.public.md') -Destination (Join-Path $target 'README.md')
 

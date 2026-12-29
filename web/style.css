@@ -790,6 +790,66 @@ body { overflow-wrap:anywhere; }
 .mode-choice > span {overflow-wrap:break-word;}
 .mode-choice .icon:first-child {flex:none;}
 .mode-choice small {font-size:12px;line-height:1.6;}
+.study-status {
+  margin:-10px 0 18px;
+  font-size:14px;
+  color:var(--muted);
+  font-variant-numeric:tabular-nums;
+}
+.study-status-head, .level-legend, .exam-reach > div, .review-guide {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  flex-wrap:wrap;
+  column-gap:12px;
+}
+.study-status-head strong {color:var(--green); font-size:18px;}
+.level-meter {display:flex; height:6px; margin:4px 0 12px; border-radius:6px; overflow:hidden;}
+.level-legend {font-size:13px; gap:6px 14px;}
+.level-legend b {font-weight:600; color:var(--ink);}
+.level-legend i {display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px;}
+.study-status .unseen {background:#d5ccbd;}
+.study-status .weak {background:var(--accent);}
+.study-status .learning {background:#bb8745;}
+.study-status .mastered {background:var(--green);}
+.order-switch {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:9px;
+  padding:0;
+  min-height:44px;
+  background:none;
+  color:var(--muted);
+  font-size:13px;
+  border:0;
+}
+.order-switch i {width:34px; border-radius:20px; padding:3px; background:#8b8278;}
+.order-switch i::after {
+  content:"";
+  display:block;
+  width:14px;
+  height:14px;
+  border-radius:50%;
+  background:white;
+  transition:transform var(--fast);
+}
+.order-switch[aria-checked=true] i {background:var(--accent);}
+.order-switch[aria-checked=true] i::after {transform:translateX(14px);}
+.review-guide {margin:0 0 18px; gap:6px 12px;}
+.review-guide p {color:var(--muted); font-size:14px; line-height:1.7; margin-top:3px;}
+.row-meta .study-note {color:var(--green);}
+.exam-reach {margin:18px 0;}
+.exam-reach progress {display:block; width:100%; height:6px; margin:9px 0;}
+.exam-reach span, .exam-reach small {font-size:13px; color:var(--muted); line-height:1.7;}
+.exam-actions .order-switch {margin-left:auto;}
+@media (max-width:420px) {
+  .level-legend {display:grid; grid-template-columns:1fr 1fr; gap:5px 24px;}
+  .level-legend b {float:right;}
+  .study-status-head {font-size:13px; column-gap:6px;}
+  .order-switch {gap:6px; font-size:13px;}
+  .exam-actions .order-switch {margin-left:0;}
+}
 .exam-info,.exam-result {padding:clamp(17px,3vw,30px);max-width:900px;}
 .exam-banner,.exam-history header,.exam-result>div:first-child {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px;}
 .exam-banner h2,.exam-history h2 {font-size:22px;line-height:1.5;}
@@ -797,6 +857,7 @@ body { overflow-wrap:anywhere; }
 .exam-lines {display:grid;grid-template-columns:1fr 1fr auto;gap:10px 14px;padding:16px 0;border-block:1px solid var(--line);margin-block:18px;font-variant-numeric:tabular-nums;}
 .exam-lines b {text-align:right;}
 .exam-info p,.exam-history p,.exam-result p {line-height:1.8;font-size:14px;margin:8px 0;}
+.exam-info .exam-scale {display:flex; flex-wrap:wrap; gap:4px 20px;}
 .exam-info .exam-scale,.exam-legend {color:var(--muted);font-size:13px;}
 .exam-info .notice {color:var(--accent);font-weight:650;}
 .exam-actions {display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-top:22px;}
@@ -808,7 +869,20 @@ body { overflow-wrap:anywhere; }
 .exam-position {color:var(--accent);font-size:16px;font-weight:700;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px;}
 .exam-history {max-width:900px;margin-top:30px;}
 .exam-history ol {list-style:none;padding:0;max-height:420px;overflow:auto;}
-.exam-history li {display:grid;grid-template-columns:1fr 2fr 1fr 1fr;align-items:center;gap:10px;padding-block:16px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums;}
+.exam-history li > :is(a,div) {
+  display:grid;
+  grid-template-columns:1fr 2fr 1fr 1fr 76px;
+  align-items:center;
+  gap:10px;
+  padding:14px 4px;
+  border-top:1px solid var(--line);
+  font-variant-numeric:tabular-nums;
+}
+.exam-history li em {font-size:13px; font-style:normal; text-align:right; color:var(--muted);}
+.exam-history li a em {color:var(--accent); font-weight:600;}
+.exam-history li a .icon {width:14px; height:14px; vertical-align:-2px;}
+.exam-history li a:hover {background:var(--paper);}
+.exam-history li a:focus-visible {outline-offset:-2px;}
 .exam-history li time {font-size:13px;color:var(--muted);}
 .exam-history li strong,.exam-history li span {text-align:right;}
 .exam-sheet .answer-grid .jump.draft:not([aria-current]) {background:#e8edf2;color:#28425a;border-color:#9aaaba;}
@@ -832,13 +906,14 @@ body { overflow-wrap:anywhere; }
 }
 @media(max-width:600px){
   .exam-lines {font-size:14px;gap:12px 8px;}
-  .exam-history li {grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 12px;}
+  .exam-history li > :is(a,div) {grid-template-columns:minmax(0,1fr) auto auto; gap:4px 10px;}
+  .exam-history li em {grid-column:3; grid-row:1 / 3;}
   .exam-history li time {grid-column:1;grid-row:2;}
   .exam-history li strong {grid-column:2;grid-row:1;font-size:18px;}
   .exam-history li span {grid-column:2;grid-row:2;font-size:13px;}
   .exam-actions .btn {flex:1 1 130px;}
   .exam-info p {font-size:14px;}
-  .exam-info .exam-scale {font-size:13px;line-height:2;}
+  .exam-info .exam-scale {display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:13px;line-height:1.8;}
   .exam-info {padding:16px;}
   .modes .mode-choice {min-height:86px;gap:9px; padding:14px 10px; font-size:16px;}
   .modes .mode-choice .icon:first-child {width:21px;height:21px;}
