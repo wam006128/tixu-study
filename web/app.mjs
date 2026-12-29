@@ -1,6 +1,6 @@
 import { drawExam, examPool, examUrl, examScope } from './exam.mjs';
 import { optionOrders, reviewQueue } from './study.mjs';
-import { sourceFile, slot, setOptionPreference, readPaper, backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, savePlan, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
+import { autoBackup, localBackup, manageBanks, dismissMistake, sourceFile, slot, setOptionPreference, readPaper, backupData, initialize, load, mergeBackup, newId, removeBank, saveBank, savePlan, saveSession, shuffled, stats, toggleFavorite, UpdatedElsewhere } from './data.mjs';
 import { remainingPlan, addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
 import { importFile } from './files.mjs';
 import { answerSignature, CHOICES, fingerprint, MAX_QUESTIONS, normalizeQuestion, parseText, problems, TYPES } from './parse.mjs';
@@ -41,6 +41,27 @@ async function refresh() {
   if (active && state.sessions.has(active)) state.session = state.sessions.get(active);
   questionIndex();
   countStats();
+}
+
+let lastDaily = '';
+let backupTimer;
+function queueBackup() {
+  clearTimeout(backupTimer);
+  backupTimer = setTimeout(() => void saveDailyBackup(true),15000);
+}
+
+async function saveDailyBackup(force = false) {
+  const day = localDay();
+  if (!force && lastDaily === day) return queueBackup();
+  clearTimeout(backupTimer);
+  try {
+    await autoBackup();
+    lastDaily = day;
+    state.backupWarning = false;
+  } catch {
+    state.backupWarning = true;
+    tell('本次自动备份失败，请检查存储空间。',true);
+  }
 }
 
 function activeBank() {
@@ -101,9 +122,15 @@ async function onRoute() {
     state.reviewPage = 0;
     state.reviewIndex = null;
   }
+  if (state.route.page !== page || state.route.id !== id) state.calendarOpen = false;
+  state.calendarMonth = '';
   const route = { page:page || 'home', id, day };
   state.route = route;
   state.paper = null;
+  if (page === 'backup') {
+    await refresh();
+    if (state.route !== route) return;
+  }
   if (page === 'paper' && state.exams.some(row => row.id === id && row.archived)) {
     main.setAttribute('aria-busy','true');
     main.replaceChildren();
@@ -308,6 +335,7 @@ async function commitImport(form) {
   }
   if (additions.length) {
     await saveBank({ ...bank, questions: [...bank.questions, ...additions] }, bank.rev, preview.sources.map(row => row.file).filter(Boolean));
+    await saveDailyBackup(true);
     state.intake.preview = null;
     state.intake.errors = [];
     state.intake.paste = '';
@@ -352,6 +380,7 @@ function editQuestion(id) {
   const { question, bank } = entry;
   questionDialog(question, async (next) => {
     await saveBank({ ...bank, questions: bank.questions.map((q) => q.id === id ? { ...next, id } : q) }, bank.rev);
+    await saveDailyBackup(true);
     await refresh();
     publish();
     tell(problems(next).length ? '已保存，题目仍待校对。' : '题目已保存。');
@@ -362,6 +391,7 @@ function addQuestion(bank) {
   if (!bank) return;
   questionDialog(normalizeQuestion({ type: 'single' }), async (question) => {
     await saveBank({ ...bank, questions: [...bank.questions, { ...question, id: newId() }] }, bank.rev);
+    await saveDailyBackup(true);
     await refresh();
     publish();
     tell(problems(question).length ? '已添加，题目仍待校对。' : '已添加题目。');
@@ -377,6 +407,84 @@ function shareOptions(bank) {
       button('保存原件','save-source',{value:file.id,variant:'secondary'})+
       button('分享原件','share-source',{value:file.id,variant:'secondary'})+'</div>').join('')}
     </div>`,null);
+}
+
+function bankPicker(trash) {
+  const banks = trash ? state.trash : state.banks;
+  if (!banks.length) {
+    openDialog('回收站','<p>回收站为空。</p>',null);
+    return;
+  }
+  const choices = banks.map(bank =>
+    '<label><input type="checkbox" name="selected" value="'+esc(bank.id)+'"><span>'+
+    esc(bank.title)+'<small>'+tally(bank.questions.length)+' 题'+
+    (trash ? ' · '+localDay(new Date(bank.trashedAt))+' 移入' : '')+'</small></span></label>'
+  ).join('');
+  const options = trash
+    ? '<option value="restore">恢复题库</option><option value="purge">永久删除</option>'
+    : '<option value="backup">备份所选题库</option><option value="trash">移入回收站</option>';
+  openDialog(trash ? '回收站' : '批量管理',
+    '<div class="bank-picker"><label><input type="checkbox" id="select-banks">全选</label>'+choices+'</div>'+
+    '<label>批量操作<select name="operation">'+options+'</select></label>',async form => {
+      const ids = new Set(form.getAll('selected'));
+      const selected = banks.filter(bank => ids.has(bank.id));
+      if (!selected.length) return tell('请至少选择一个题库。',true);
+      const operation = form.get('operation');
+      if (operation === 'backup') {
+        const data = await backupData(state,ids);
+        download('题序所选题库-'+localDay()+'.json',JSON.stringify(data),'application/json');
+        closeDialog();
+      } else if (operation === 'restore') {
+        await applyBankAction(selected,operation);
+      } else {
+        confirmBankAction(selected,operation);
+      }
+    },'继续');
+}
+
+function confirmBankAction(selected,operation) {
+  const label = operation === 'purge' ? '永久删除' : '移入回收站';
+  const subject = selected.length === 1 ? '「'+esc(selected[0].title)+'」' : selected.length+' 个题库';
+  const note = operation === 'purge'
+    ? '题库、原件和相关学习记录将从回收站永久删除。已有备份仍可单独管理。'
+    : '可从回收站恢复原件与学习记录。涉及这些题目的进行中试卷将结束。';
+  openDialog(label+'？','<p>'+subject+'</p><p>'+note+'</p>',
+    () => applyBankAction(selected,operation),label,'danger');
+}
+
+async function applyBankAction(selected,operation) {
+  if (selected.length === 1 && operation === 'trash') await removeBank(selected[0]);
+  else await manageBanks(selected,operation);
+  await refresh();
+  publish();
+  closeDialog();
+  go('#library');
+  const label = {trash:'已移入回收站',restore:'已恢复',purge:'已永久删除'}[operation];
+  tell(label+' · '+selected.length+' 个题库');
+}
+
+function restoreDialog(contents,name) {
+  if (contents?.format !== 'tixu-backup' || contents.version !== 1 ||
+      !Array.isArray(contents.banks) || !Array.isArray(contents.marks)) {
+    throw new Error('请选择题序导出的备份 JSON。');
+  }
+  const choices = [
+    ['merge','合并','补齐新题，保留本机题目内容，合并收藏和较新的练习进度。'],
+    ['newer','保留较新记录','按修改时间选择题库内容、学习记录和计划。'],
+    ['overwrite','覆盖同一题库','用备份替换对应题库的题目、练习进度和计划。其他题库保留。']
+  ];
+  const options = choices.map(([key,title,description]) =>
+    '<label><input name="mode" type="radio" value="'+key+'" '+(key === 'merge' ? 'checked' : '')+
+    '><span>'+title+'<small>'+description+'</small></span></label>').join('');
+  openDialog('恢复备份','<p>'+esc(name)+' · '+contents.banks.length+' 个题库</p>'+
+    '<div class="bank-picker">'+options+'</div><p>恢复前自动备份当前题库和学习记录。</p>',async form => {
+      const result = await mergeBackup(contents,form.get('mode'));
+      await refresh();
+      publish();
+      closeDialog();
+      render();
+      tell('恢复完成 · 新增 '+result.addedQuestions+' 题，写入 '+result.importedMarks+' 条学习记录。');
+    },'确认恢复');
 }
 
 function manageBank(bank) {
@@ -453,6 +561,12 @@ async function persistSession(session, grade) {
   state.session = result.session;
   state.sessions.set(slot(session), result.session);
   if (result.plan) state.plans.set(result.plan.id, result.plan);
+  if (result.activity) {
+    state.days = state.days.filter(row => row.id !== result.activity.id);
+    state.days.push(result.activity);
+  }
+  if (result.session.finishedAt && !previous?.finishedAt) await saveDailyBackup(true);
+  else if (grade) await saveDailyBackup();
   if (result.record) {
     await refresh();
   }
@@ -504,7 +618,7 @@ async function submitAnswer(selection) {
   const correct = answer.join('') === chosen.join('');
   const drafts = { ...session.drafts };
   delete drafts[id];
-  await persistSession({ ...session, drafts, results: { ...session.results, [id]: { chosen, answer, correct } } }, { id, bankId: bank.id, correct });
+  await persistSession({ ...session, drafts, results: { ...session.results, [id]: { chosen, answer, correct } } }, { id, bankId: bank.id, bankRev:bank.rev, correct });
   render();
   document.querySelector('#main-practice-action')?.focus({ preventScroll: true });
   main.querySelector('#answer-feedback .feedback p')?.scrollIntoView({ block: 'nearest' });
@@ -584,7 +698,9 @@ function planSetup() {
     if (!dayCount(start, end) || dayCount(start, end) !== Number(form.get('days'))) throw new Error('请检查起止日期和练习天数。');
     const ready = new Set(ids);
     const done = plan?.done.filter(id => ready.has(id)) ?? [];
-    await savePlan(bankId, { start, end, ids, done, auto:plan?.auto }, plan?.rev);
+    const history = Object.fromEntries(Object.entries(plan?.history ?? {}).filter(([id]) => ready.has(id)));
+    await savePlan(bankId, { start, end, ids, done, history, auto:plan?.auto }, plan?.rev);
+    queueBackup();
     await updatePlanView(bankId);
     await rebalance(bankId, true, true);
   }, '保存计划');
@@ -637,10 +753,6 @@ async function rebalance(bankId, prompt = false, force = false) {
     return;
   }
   const history = {...plan.history};
-  const completed = new Set(plan.done);
-  for (const id of plan.ids) {
-    if (completed.has(id)) history[id] ??= today;
-  }
   const schedule = {...plan, history, ids:left.ids, anchor:left.start, end:left.end};
   if (!force && plan.decisionDay === today && left.ids.length < 5 * left.days) {
     if (left.ids.length !== plan.ids.length || plan.anchor !== left.start) await save(schedule);
@@ -812,6 +924,11 @@ const actions = {
   'clear-plan': clearPlan,
   'plan-practice': order => dailyRound(order),
   'day-target': id => dailyRound('sequence',id),
+  'calendar-month': month => {
+    state.calendarMonth = month;
+    state.calendarOpen = true;
+    render({keepFocus:true});
+  },
   'plan-page': (value) => { state.planPage = Number(value); render({ keepFocus: true }); },
   'shuffle-now': async (bankId) => {
     const bank = state.banks.find((item) => item.id === bankId);
@@ -842,23 +959,40 @@ const actions = {
     if (bank) download(bank.title.replace(/[\\/:*?"<>|]/gu, '-') + '.json',
       JSON.stringify({ title: bank.title, questions: bank.questions }, null, 2), 'application/json');
   },
-  'delete-bank-confirm': (value) => {
-    const bank = state.banks.find((item) => item.id === value);
-    if (!bank) return;
-    openDialog('删除这套题库？', `<p>「${esc(bank.title)}」及其 ${tally(bank.questions.length)} 道题的做题记录会从本地移除。</p>`,
-      async () => {
-        await removeBank(bank);
-        await refresh();
-        publish();
-        closeDialog();
-        go('#library');
-        tell('题库已删除。');
-      }, '确认删除', 'danger');
+  'delete-bank-confirm': id => {
+    const bank = state.banks.find(item => item.id === id);
+    if (!bank) throw new UpdatedElsewhere();
+    confirmBankAction([bank],'trash');
   },
+  'batch-banks': () => bankPicker(false),
+  'open-trash': () => bankPicker(true),
+  'dismiss-mistake': async id => {
+    const previous = state.marks.get(id);
+    const mark = await dismissMistake(id,previous?.lastAt);
+    queueBackup();
+    state.marks.set(id,mark);
+    countStats();
+    render();
+    publish();
+    tell('已移出错题本，历史记录保留。');
+  },
+  'restore-local': async id => restoreDialog(await localBackup(id),'本机备份'),
+  'export-local': async id => {
+    const data = await localBackup(id);
+    download('题序备份-'+data.exportedAt.slice(0,10)+'.json',JSON.stringify(data),'application/json');
+  },
+  'delete-local': id => openDialog('删除这份本机备份？','<p>删除后无法恢复这份备份。</p>',async () => {
+    await localBackup(id,true);
+    await refresh();
+    closeDialog();
+    publish();
+    render();
+  },'确认删除','danger'),
   favorite: async (id) => {
     const bankId = state.byQuestion.get(id)?.bank.id;
     if (!bankId) return;
     const mark = await toggleFavorite(id, bankId);
+    queueBackup();
     state.marks.set(id, mark);
     countStats();
     publish();
@@ -981,10 +1115,22 @@ function showExtracted() {
 
 document.addEventListener('toggle', (event) => {
   if (event.target.matches?.('.raw-panel[open]')) showExtracted();
+  if (event.target.matches?.('.study-calendar') && event.target.isConnected) state.calendarOpen = event.target.open;
 }, true);
 
 document.addEventListener('change', async (event) => {
   const target = event.target;
+  if (target.id === 'select-banks') {
+    for (const input of modal.querySelectorAll('input[name=selected]')) input.checked = target.checked;
+  }
+  if (target.name === 'selected') {
+    const all = modal.querySelector('#select-banks');
+    const picked = modal.querySelectorAll('input[name=selected]:checked').length;
+    if (all) {
+      all.checked = picked === modal.querySelectorAll('input[name=selected]').length;
+      all.indeterminate = picked > 0 && !all.checked;
+    }
+  }
   if (target.id === 'plan-scope') go(planLink(target.value));
   if (target.id === 'exam-scope') go(examUrl(target.value));
   if (target.id === 'plan-date' && target.value && target.validity.valid) go(planLink(state.route.id, target.value));
@@ -1020,14 +1166,7 @@ document.addEventListener('change', async (event) => {
       let contents;
       try { contents = JSON.parse(await file.text()); }
       catch { throw new Error('备份 JSON 读取失败。'); }
-      openDialog('恢复备份', `<p>将合并「${esc(file.name)}」中的缺失题库与记录。</p>`, async () => {
-        const result = await mergeBackup(contents);
-        await refresh();
-        publish();
-        closeDialog();
-        render();
-        tell('已恢复 ' + result.importedBanks + ' 个题库、' + result.importedMarks + ' 条记录、' + result.importedPlans + ' 个计划。');
-      }, '确认恢复');
+      restoreDialog(contents,file.name);
     });
   }
 });
@@ -1065,6 +1204,9 @@ window.addEventListener('keydown', (event) => {
 try {
   await initialize();
   await refresh();
+  if (state.banks.length && !state.checkpoints.some(row => row.id === 'checkpoint:'+localDay())) {
+    await saveDailyBackup();
+  }
   for (const plan of state.plans.values()) {
     if (plan.start <= localDay() && (plan.anchor !== localDay() || plan.end < localDay())) await rebalance(plan.bankId);
     if (modal.open) break;

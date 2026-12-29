@@ -17,7 +17,8 @@ export function examPool(banks, records, bankId = '') {
   const counts = new Map();
   const last = new Map();
   for (const record of records) {
-    for (const id of record.ids) {
+    const answered = record.answeredIds ?? (record.answered === 0 ? [] : record.ids);
+    for (const id of answered) {
       counts.set(id, (counts.get(id) ?? 0) + 1);
       last.set(id, record.round);
     }
@@ -52,6 +53,15 @@ export function drawExam(pool, shuffle) {
       .slice(0,required).map(item => item.id);
   }
   return [...shuffle(pick(pool.single,15)), ...shuffle(pick(pool.multiple,5))];
+}
+
+// Derive the state from original option keys so 1.3 and 1.4 papers still work.
+export function answerState(result) {
+  if (!result?.chosen.length) return 'blank';
+  if (result.correct) return 'right';
+  if (result.chosen.length < result.answer.length &&
+      result.chosen.every(key => result.answer.includes(key))) return 'partial';
+  return 'wrong';
 }
 
 export function paperScore(round, byQuestion) {

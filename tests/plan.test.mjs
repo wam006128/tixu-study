@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { remainingPlan, addDays, assignment, dayCount, dailyWork, localDay, planKey, quota, readyIds, selectedDay } from '../web/plan.mjs';
+import { completionCounts, monthStart, remainingPlan, addDays, assignment, dayCount, dailyWork, localDay, planKey, quota, readyIds, selectedDay } from '../web/plan.mjs';
 
 test('按日历天分配，含起止日期，跨月和闰日不丢题', () => {
   const plan = { start: '2028-02-27', end: '2028-03-04', ids: Array.from({ length:183 }, (_, n) => n) };
@@ -61,4 +61,16 @@ test('日程只统计本轮提交，提前练和漏刷后按剩余天数重排',
   assert.equal(dailyWork(next,2,state).ids.length,5);
   assert.equal(dailyWork(next,3,state).ids.length,5);
   assert.equal(remainingPlan(next,state,'2026-12-25').days,1);
+});
+
+test('完成日历接续旧版历史，同日去重，跨天重复与不同计划独立计数', () => {
+  const plan = {history:{a:'2028-02-29',b:'2028-02-29'}};
+  const days = [
+    {bankId:'x',day:'2028-02-29',ids:['a','c']},
+    {bankId:'x',day:'2028-03-01',ids:['a']},
+    {bankId:'y',day:'2028-02-29',ids:['d']}
+  ];
+  assert.deepEqual([...completionCounts(days,plan,'x')],[['2028-02-29',3],['2028-03-01',1]]);
+  assert.equal(monthStart('2026-12',1),'2027-01-01');
+  assert.equal(monthStart('2028-03',-1),'2028-02-01');
 });

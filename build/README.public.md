@@ -8,12 +8,20 @@
 
 | 平台 | 安装包 | 运行环境 |
 | --- | --- | --- |
-| Android | TiXu-Android-1.4.0.apk | Android 8.0 或更新版本，使用系统 WebView |
-| Windows | TiXu-Windows-x64-1.4.0-Setup.exe | Windows 10 或 11 x64，使用 .NET Framework 4.8 和 WebView2 Runtime |
+| Android | TiXu-Android-1.4.1.apk | Android 8.0 或更新版本，使用系统 WebView |
+| Windows | TiXu-Windows-x64-1.4.1-Setup.exe | Windows 10 或 11 x64，使用 .NET Framework 4.8 和 WebView2 Runtime |
 
 Windows 如果提示缺少运行时，可从 Microsoft 获取 WebView2。 [WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/)
 
-## 1.4.0 更新
+## 1.4.1 更新
+
+- 错题本显示累计错误次数和最近错误时间，支持手动移出。在学习计划里展开完成日历，查看每天实刷题量，同一天的同一道题只计一次。
+- 我的题库支持批量备份、移入回收站、恢复和永久删除。批量备份只含所选题库及其独立记录。
+- 数据备份支持合并、覆盖同一题库和保留较新记录。本机保留最近 3 个学习日的备份和 1 份恢复前备份，可单独导出或删除。清除应用数据会同时清除这些本机备份。
+
+- 模考区分答错、漏选和未答。未答得 0 分，保留原有练习、掌握与错题记录。覆盖进度按实际作答题目统计。
+- 合并备份可补齐已有题库中的新增题和更新的学习记录，保留仅有分数的模考场次。
+- 校对题目后，普通练习中的旧判分会清除。调整日程保留实际完成日期，依赖选项顺序的表述增加了识别规则。
 
 - 错题连续答对 3 次后移出。连对 1 次、2 次后分别安排在 1 天、3 天后复习，也可以提前重练。题库里可按未学习、易错、熟悉和已掌握筛选。
 - 「新一轮选项乱序」独立于题目顺序，新开练习和模考生效。判断题和识别到选项位置依赖的题目保留原序。
@@ -41,10 +49,10 @@ Windows 如果提示缺少运行时，可从 Microsoft 获取 WebView2。 [WebVi
 
 ## 在 Android 应用里接入
 
-从同版本发布页下载 TiXu-Study-1.4.0.aar，放入宿主项目的 app/libs 目录。在 app/build.gradle.kts 的 dependencies 中加入以下一行。
+从同版本发布页下载 TiXu-Study-1.4.1.aar，放入宿主项目的 app/libs 目录。在 app/build.gradle.kts 的 dependencies 中加入以下一行。
 
 ```kotlin
-implementation(files("libs/TiXu-Study-1.4.0.aar"))
+implementation(files("libs/TiXu-Study-1.4.1.aar"))
 ```
 
 在宿主 Activity 的菜单点击事件里指定页面。下面一行打开学习计划。

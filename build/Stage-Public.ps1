@@ -28,7 +28,7 @@ Copy-Item -LiteralPath (Join-Path $root 'build/README.public.md') -Destination (
 
 $dataScript = Join-Path $target 'web/data.mjs'
 $source = Get-Content -Raw -LiteralPath $dataScript
-$source = $source.Replace("const bundledBankUrl = 'data/mayuan.json';",'const bundledBankUrl = null;')
+$source = [regex]::Replace($source, "(?m)^const bundledBankUrl = 'data/[^'\r\n]+';",'const bundledBankUrl = null;')
 if (!$source.Contains('const bundledBankUrl = null;')) { throw '公开版本的题库配置需要核对。' }
 Set-Content -LiteralPath $dataScript -Value $source -Encoding utf8
 

@@ -1,6 +1,6 @@
-import { displayOptions, levelOf, levels, streakOf, target, reviewDay, reviewQueue } from './study.mjs';
-import { coverage, examPool, examScope, examUrl, fullStreak, verdict } from './exam.mjs';
-import { completed, remainingPlan, addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
+import { lastMistake, displayOptions, levelOf, levels, streakOf, target, reviewDay, reviewQueue } from './study.mjs';
+import { answerState, coverage, examPool, examScope, examUrl, fullStreak, verdict } from './exam.mjs';
+import { completionCounts, monthStart, completed, remainingPlan, addDays, dailyWork, dayCount, localDay, planKey, planLink, quota, readyIds, selectedDay } from './plan.mjs';
 import { ACCEPT } from './files.mjs';
 import { problems, TYPES } from './parse.mjs';
 import { stats } from './data.mjs';
@@ -132,7 +132,9 @@ export function library(state) {
       <div class="shelf-actions">${fileActions(bank)}</div>
     </article>`;
   }).join('');
-  return heading('我的题库', tally(state.banks.length)+' 个题库', rows ? add : '') +
+  const batch = rows ? button('批量管理','batch-banks',{variant:'secondary'}) : '';
+  const bin = button('回收站'+(state.trash.length ? ' · '+state.trash.length : ''),'open-trash',{variant:'secondary',glyph:'trash'});
+  return heading('我的题库', tally(state.banks.length)+' 个题库', bin + batch + (rows ? add : '')) +
     (rows ? '<div class="shelf">'+rows+'</div>' : empty('books','还没有题库','导入文件或粘贴题目后，就可以开始练习。',link('导入题库','#import','upload','primary')));
 }
 
@@ -142,6 +144,13 @@ function paginate(index, length, size, event) {
   return `<div class="pagination"><span>第 ${index + 1} / ${pages} 页</span>
     ${button('上一页', event, { value: index - 1, disabled: index === 0, variant: 'secondary' })}
     ${button('下一页', event, { value: index + 1, disabled: index + 1 >= pages, variant: 'secondary' })}</div>`;
+}
+
+function mistakeDetails(mark) {
+  const time = lastMistake(mark);
+  const date = time ? new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(time) : '旧记录无日期';
+  return '<div class="mistake-details"><span>累计错 '+tally(mark.attempts-mark.correct)+' 次 · 最近 '+esc(date)+'</span>'+
+    button('移出错题本','dismiss-mistake',{value:mark.id,variant:'quiet'})+'</div>';
 }
 
 function questionLine(question, bank, state, previewIndex, ordinal) {
@@ -160,6 +169,7 @@ function questionLine(question, bank, state, previewIndex, ordinal) {
     <div class="question-desc"><div class="row-meta">${tag(TYPES[question.type])}${origin ? `<span>${esc(origin)}</span>` : ''}
       ${issues.length ? tag('待校对', 'warning') : !preview && mark?.attempts ? '<span class="study-note">'+status+'</span>' : ''}${preview && question.ocr ? tag('OCR', 'warning') : ''}</div>
       <button type="button" class="question-link" ${action(edit, value)}>${esc(question.stem || '题干待填写')}</button>
+      ${state.route.page === 'mistakes' && mark?.needsReview ? mistakeDetails(mark) : ''}
       ${preview ? `<p>${esc(issues.length ? issues.join('、') : '答案 ' + question.answer.join('、') + ' · ' + question.options.length + ' 个选项')}</p>` : ''}
     </div>
     <div class="row-actions">
@@ -317,6 +327,8 @@ function examReport(state, session) {
   const replay = state.route.page === 'paper';
   const title = replay ? '第 '+(position + 1)+' 次模拟考' : '模拟考成绩';
   const score = session.score;
+  const counts = {right:0, wrong:0, partial:0, blank:0};
+  for (const id of session.ids) counts[answerState(session.results[id])] += 1;
   const correct = session.ids.filter(id => session.results[id]?.correct);
   const singles = correct.filter(id => session.ids.indexOf(id)<15).length;
   const multiples = correct.length - singles;
@@ -324,9 +336,10 @@ function examReport(state, session) {
     <section class="panel exam-result">
       <div><h2>${score}<small> / 25 分</small></h2><strong>${verdict(score)}</strong></div>
       <p>单选答对 ${singles} / 15，得 ${singles} 分　·　多选答对 ${multiples} / 5，得 ${multiples*2} 分</p>
+      <p class="exam-breakdown"><span>答对 ${counts.right}</span><span>答错 ${counts.wrong}</span><span>漏选 ${counts.partial}</span><span>未答 ${counts.blank}</span></p>
       <p>${streak >= 5 ? '已连续 '+streak+' 次满分，笃定，大概率能过。' : '连续满分 '+streak+' / 5 次'}</p>
       <div class="summary-actions">${replay ? '' : button('再考一次','begin-exam',{value:session.bankId ?? '',variant:'primary'})}
-      ${correct.length < 20 ? button('回看错题','jump',{value:session.ids.findIndex(id=>!session.results[id]?.correct),variant:'secondary'}) : ''}</div>
+      ${correct.length < 20 ? button('查看失分题','jump',{value:session.ids.findIndex(id=>!session.results[id]?.correct),variant:'secondary'}) : ''}</div>
     </section>${answerPanel(state,session)}`;
 }
 
@@ -379,8 +392,8 @@ function answerGrid(state, session) {
   return session.ids.map((id, index) => {
     const result = session.results[id];
     const current = index === (session.finishedAt ? state.reviewIndex : session.index);
-    const status = result ? result.correct ? 'right' : 'wrong' : session.drafts[id]?.length ? 'draft' : '';
-    const label = result ? result.correct ? '答对' : '答错' : status ? (session.mode === 'exam' ? '已选' : '待提交') : '未答';
+    const status = result ? answerState(result) : session.drafts[id]?.length ? 'draft' : 'blank';
+    const label = {right:'答对',wrong:'答错',partial:'漏选',blank:'未答',draft:session.mode === 'exam' ? '已选' : '待提交'}[status];
     return `<button type="button" class="jump ${status}" aria-label="第 ${index+1} 题，${label}"
       ${current ? 'aria-current="step"' : ''} ${action('jump',index)} ${session.cards?.[index] || state.byQuestion.has(id) ? '' : 'disabled'}>${index+1}</button>`;
   }).join('');
@@ -394,7 +407,7 @@ function answerPanel(state, session) {
     <progress value="${done}" max="${total}" aria-label="本轮完成题数"></progress>
     ${total > 20 ? `<form id="locate-number" autocomplete="off"><input name="number" type="number" inputmode="numeric" required aria-label="输入题号" min="1" max="${total}" placeholder="输入题号"><button type="submit" class="btn secondary">跳转</button></form>` : ""}
     <div class="answer-grid" role="group" aria-label="按题号跳转">${answerGrid(state,session)}</div>
-    ${session.mode === 'exam' && !session.finishedAt ? '<p class="exam-legend">蓝灰色为已答，白底为未答。</p>' : `<div class="answer-legend"><span><i class="right">${icon('check')}</i>答对</span><span><i class="wrong">${icon('cross')}</i>答错</span><span><i></i>未答</span></div>`}
+    ${session.mode === 'exam' && !session.finishedAt ? '<p class="exam-legend">蓝灰色为已答，白底为未答。</p>' : `<div class="answer-legend"><span><i class="right">${icon('check')}</i>答对</span><span><i class="wrong">${icon('cross')}</i>答错</span>${session.mode === 'exam' ? '<span><i class="partial"></i>漏选</span>' : ''}<span><i></i>未答</span></div>`}
     ${session.finishedAt || (session.mode === 'exam' && session.index + 1 === total) ? '' : session.mode === 'exam' ? button('交卷','finish-confirm',{variant:'primary finish-button'}) : button('结束本轮','finish-confirm',{variant:'secondary finish-button'})}</aside>`;
 }
 
@@ -440,7 +453,7 @@ export function practice(state) {
       }).join('')}
     </div>
     <div id="answer-feedback" aria-live="polite">${session.finishedAt && !result ? '<p>正确答案　'+esc(labels(expected))+'</p>' : result ?
-      `<div class="feedback ${result.correct ? 'success' : 'error'}"><strong>${icon(result.correct ? 'check' : 'alert')}${result.correct ? '回答正确' : '回答有误'}</strong>
+      `<div class="feedback ${result.correct ? 'success' : 'error'}"><strong>${icon(result.correct ? 'check' : 'alert')}${{right:'回答正确',wrong:'回答有误',partial:'漏选',blank:'未作答'}[answerState(result)]}</strong>
         <p>${exam ? '我的答案　'+esc(labels(chosen) || '未答')+'　·　' : ''}正确答案　${esc(labels(expected) || expected.join('、'))}</p>
         ${!session.finishedAt && mark?.needsReview ? '<p>连对 '+streakOf(mark)+' / '+target+'　'+(result.correct ? '下次复习 '+reviewDay(mark).slice(5) : '已加入错题本')+'</p>' : ''}
         ${question.explanation ? `<p class="explanation">${esc(question.explanation)}</p>` : ''}</div>` : ''}</div>
@@ -472,14 +485,28 @@ function summary(state) {
     </section>${answerPanel(state,session)}`;
 }
 
+function checkpointList(state) {
+  const when = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+  const rows = state.checkpoints.map(row =>
+    '<li><div><strong>'+(row.reason === 'restore' ? '恢复前备份' : '自动备份')+' · '+row.count+' 个题库</strong>'+
+    '<time>'+when.format(row.time)+'</time></div><div class="checkpoint-actions">'+
+    button('恢复','restore-local',{value:row.id,variant:'secondary'})+
+    button('导出','export-local',{value:row.id,variant:'quiet'})+
+    button('删除','delete-local',{value:row.id,variant:'quiet'})+'</div></li>').join('');
+  return '<section class="checkpoint-list"><h2>本机备份</h2>'+
+    '<p>保留最近 3 个学习日的备份，恢复前另存一份。卸载或清除应用数据会一并删除本机备份。</p>'+
+    (state.backupWarning ? '<p class="notice">自动备份失败，请检查剩余空间并导出备份。</p>' : '')+
+    (rows ? '<ul>'+rows+'</ul>' : '<p>导入题库或完成练习后自动保存。</p>')+'</section>';
+}
+
 export function backup(state) {
-  return `${heading('数据备份', '导出题库和做题记录，或将备份合并到当前浏览器。')}
+  return `${heading('数据备份', '题库和学习进度保存在当前设备，可导出到其他设备。')}
     <div class="library-grid"><section class="panel backup-card"><div class="bank-icon">${icon('download')}</div><h2>导出备份</h2>
       <p>包含 ${tally(state.banks.length)} 个题库、学习计划、掌握进度、错题、收藏和历次模拟考。</p>
       ${button('下载备份 JSON', 'export-backup', { glyph: 'download', variant: 'primary' })}</section>
     <section class="panel backup-card"><div class="bank-icon">${icon('archive')}</div><h2>恢复备份</h2>
-      <p>合并缺失的题库、学习计划和练习记录。</p><input type="file" id="backup-file" accept=".json" hidden>
-      ${button('选择备份文件', 'read-backup', { glyph: 'upload', variant: 'secondary' })}</section></div>`;
+      <p>可合并、覆盖同一题库，或保留较新记录。</p><input type="file" id="backup-file" accept=".json" hidden>
+      ${button('选择备份文件', 'read-backup', { glyph: 'upload', variant: 'secondary' })}</section></div>${checkpointList(state)}`;
 }
 
 function todayStrip(state) {
@@ -528,6 +555,34 @@ function dayActions(state, plan, date, work) {
     ${button('随机刷题', 'plan-practice', { value: 'shuffle', glyph: 'shuffle', variant: 'secondary' })}</div>`;
 }
 
+function calendar(state, bankId, plan, date) {
+  const counts = completionCounts(state.days,plan,bankId);
+  const month = state.calendarMonth || date.slice(0,7);
+  const start = monthStart(month);
+  const previous = monthStart(month,-1);
+  const next = monthStart(month,1);
+  const offset = (new Date(start+'T00:00:00Z').getUTCDay()+6)%7;
+  const length = next ? dayCount(start,next)-1 : 31;
+  const today = localDay();
+  let total = 0;
+  const cells = Array.from({length},(_,index) => {
+    const day = addDays(start,index);
+    const count = counts.get(day) ?? 0;
+    total += count;
+    const label = day+'，完成 '+count+' 题';
+    const text = '<span>'+(index+1)+'</span><small>'+(count ? count+' 题' : '—')+'</small>';
+    const css = 'class="calendar-day'+(count ? ' studied' : '')+'" aria-label="'+label+'"'+(day === today ? ' aria-current="date"' : '');
+    return plan && day >= plan.start && day <= plan.end
+      ? '<a href="'+planLink(bankId,day)+'" '+css+'>'+text+'</a>' : '<div '+css+'>'+text+'</div>';
+  });
+  const step = (value,label,glyph) => button(label,'calendar-month',{value:value.slice(0,7),variant:'quiet',glyph,disabled:!value});
+  return '<details class="study-calendar"'+(state.calendarOpen?' open':'')+'><summary>完成日历 <span>'+month.replace('-',' 年 ')+' 月 · '+total+' 题</span></summary>'+
+    '<div class="calendar-nav">'+step(previous,'上月','back')+button('本月','calendar-month',{value:today.slice(0,7),variant:'quiet'})+step(next,'下月','arrow')+'</div>'+
+    '<div class="calendar-grid">'+[...'一二三四五六日'].map(day=>'<b>'+day+'</b>').join('')+
+    '<i aria-hidden="true" style="display:'+(offset?'block':'none')+';grid-column:span '+Math.max(1,offset)+'"></i>'+cells.join('')+
+    '</div><p>按本计划的实际作答日期统计，同一题每天计一次。点击计划内日期可查看当天安排。</p></details>';
+}
+
 export function schedule(state) {
   const bankId = state.route.id || '';
   const bank = state.banks.find((row) => row.id === bankId);
@@ -544,7 +599,8 @@ export function schedule(state) {
   const shuffle = button(bank ? '全库随机刷题' : '全部题库随机刷题', 'shuffle-now', { value: bankId, glyph: 'shuffle', variant: 'secondary' });
   if (!plan) {
     return head + empty('calendar', '想在哪天刷完？', '选好起止日期，把 ' + tally(total) + ' 道题均分到每天。每天分到的题可以反复练习。',
-      button('设置学习计划', 'set-plan', { variant: 'primary' }) + shuffle);
+      button('设置学习计划', 'set-plan', { variant: 'primary' }) + shuffle) +
+      (state.days.some(row => row.bankId === bankId) ? calendar(state,bankId,null,localDay()) : '');
   }
   const today = localDay();
   const days = dayCount(plan.start, plan.end);
@@ -561,6 +617,7 @@ export function schedule(state) {
     : button(label, 'none', { glyph, variant: 'secondary', disabled: true });
   const difference = ready.some(id => !assigned.has(id) && !completed(plan,id,state)) || count !== plan.ids.length;
   return `${head}
+    ${calendar(state,bankId,plan,date)}
     <section class="panel schedule">
       <header class="plan-head"><div><h2>${plan.start.replaceAll('-', '.')} 至 ${plan.end.replaceAll('-', '.')}</h2>
         <p>${days} 天 · ${quota(plan.ids.length, dayCount(plan.anchor ?? plan.start,plan.end))} · 已刷 ${tally(done)} / ${tally(new Set([...plan.ids,...plan.done]).size)} 题</p></div>

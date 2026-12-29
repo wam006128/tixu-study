@@ -102,3 +102,25 @@ export function remainingPlan(plan, state, today = localDay()) {
   const end = plan.end < start ? start : plan.end;
   return { ids, start, end, days: dayCount(start,end) };
 }
+
+// Include the first completion time from older versions and deduplicate
+// repetitions on the same local date. A later day's repeat still counts.
+export function completionCounts(days,plan,bankId) {
+  const byDay = new Map();
+  function add(day,id) {
+    if (!byDay.has(day)) byDay.set(day,new Set());
+    byDay.get(day).add(id);
+  }
+  for (const row of days) {
+    if (row.bankId === bankId) for (const id of row.ids) add(row.day,id);
+  }
+  for (const [id,day] of Object.entries(plan?.history ?? {})) add(day,id);
+  return new Map([...byDay].map(([day,ids]) => [day,ids.size]));
+}
+
+export function monthStart(month,offset = 0) {
+  const date = new Date(month+'-01T00:00:00Z');
+  date.setUTCMonth(date.getUTCMonth()+offset);
+  if (date.getUTCFullYear() < 1 || date.getUTCFullYear() > 9999) return '';
+  return date.toISOString().slice(0,10);
+}

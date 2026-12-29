@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canShuffle, displayOptions, optionOrders, levelOf, recordAttempt, reviewDay, streakOf } from '../web/study.mjs';
-import { coverage, examPool, restorePaper } from '../web/exam.mjs';
+import { combineMark, lastMistake, canShuffle, displayOptions, optionOrders, levelOf, recordAttempt, reviewDay, streakOf } from '../web/study.mjs';
+import { answerState, coverage, examPool, paperScore, restorePaper } from '../web/exam.mjs';
 
 const question = index => ({
   id:'q'+index, type:index < 15 ? 'single' : 'multiple', stem:'题目 '+index,
@@ -43,7 +43,7 @@ test('随机选项使用原始键判分，回看与追加新题时保留顺序',
 });
 
 test('依赖选项位置的题目、判断题与带选项指代的解析保持原序', () => {
-  for (const text of ['以上均正确','A和B','Ｂ、Ｃ都行','前两项','以上说法均不对','选项D不符合']) {
+  for (const text of ['以上均正确','A和B','Ｂ、Ｃ都行','前两项','上面三项都正确','上面的选项均不正确','上边的选项均正确','以上说法均不对','选项D不符合']) {
     const q = question(1);
     q.options[3].text = text;
     assert.equal(canShuffle(q),false,text);
@@ -72,4 +72,42 @@ test('历史试卷按快照还原并映射备份题号，拒绝不匹配的分�
   assert.equal(restorePaper(paper,{...record,score:9},owners),null);
   assert.equal(restorePaper({...paper,orders:{q0:'AAAA'}},record,owners),null);
   assert.equal(restorePaper(undefined,record,owners),null);
+});
+
+test('空卷不增加覆盖，错选和漏选分别统计，未答保持零分', () => {
+  const questions = Array.from({length:20},(_,i) => question(i));
+  const ids = questions.map(q => q.id);
+  const entries = new Map(questions.map(question => [question.id,{question}]));
+  const blank = paperScore({ids,drafts:{}},entries);
+  assert.equal(blank.score,0);
+  assert.ok(Object.values(blank.results).every(result => answerState(result) === 'blank'));
+  const emptyLog = {ids,answered:0,round:1};
+  assert.equal(coverage(examPool([{questions}],[emptyLog])).seen,0);
+  const drafts = {q0:['B'],q15:['A'],q16:['B','C'],q17:['C','A','D']};
+  const {score,results} = paperScore({ids,drafts},entries);
+  assert.equal(score,1);
+  assert.deepEqual(['q0','q15','q16','q17','q19'].map(id => answerState(results[id])),
+    ['right','partial','wrong','wrong','blank']);
+  const log = {ids,answeredIds:Object.keys(drafts),round:2};
+  assert.equal(coverage(examPool([{questions}],[emptyLog,log])).seen,4);
+});
+
+test('错题最近错误时间不随连对变化，重错后更新', () => {
+  const initial = { attempts:0, correct:0 };
+  const miss = recordAttempt(initial,false,100);
+  const progress = recordAttempt(miss,true,200);
+  assert.equal(lastMistake(progress),100);
+  assert.equal(lastMistake(recordAttempt(progress,false,300)),300);
+  assert.equal(progress.attempts-progress.correct,1);
+});
+
+test('合并学习记录不重复累加，覆盖与按修改日期选择互相独立', () => {
+  const local = {attempts:2,correct:1,lastAt:10,updatedAt:50,favorite:true};
+  const saved = {attempts:5,correct:4,lastAt:30,updatedAt:30,favorite:false};
+  const merged = combineMark(local,saved,'merge');
+  assert.equal(merged.attempts,5);
+  assert.equal(merged.favorite,true);
+  assert.deepEqual(combineMark(merged,saved,'merge'),merged);
+  assert.equal(combineMark(local,saved,'newer'),local);
+  assert.equal(combineMark(local,saved,'overwrite'),saved);
 });

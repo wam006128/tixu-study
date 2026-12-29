@@ -21,9 +21,34 @@ export function levelOf(mark) {
 export function recordAttempt(mark, correct, time) {
   const streak = correct ? Math.min(target, streakOf(mark) + 1) : 0;
   return {
-    ...mark, streak, lastAt:time, attempts:mark.attempts + 1, correct:mark.correct + Number(correct),
+    ...mark, streak, lastAt:time, updatedAt:time, attempts:mark.attempts + 1, correct:mark.correct + Number(correct),
+    lastWrongAt:correct ? lastMistake(mark) : time,
     needsReview:!correct || (mark.needsReview && streak < target)
   };
+}
+
+export function lastMistake(mark) {
+  if (!mark) return 0;
+  if (mark.lastWrongAt) return mark.lastWrongAt;
+  return mark.needsReview && !streakOf(mark) ? mark.lastAt : 0;
+}
+
+// Merge imports the strongest available progress without adding duplicate attempts.
+export function combineMark(local, incoming, mode) {
+  if (!local || mode === 'overwrite') return incoming;
+  if (mode === 'newer') {
+    const localTime = local.updatedAt || local.lastAt;
+    const savedTime = incoming.updatedAt || incoming.lastAt;
+    if (localTime !== savedTime) return savedTime > localTime ? incoming : local;
+    return incoming.attempts > local.attempts ? incoming : local;
+  }
+  const newer = incoming.lastAt > local.lastAt ||
+    (incoming.lastAt === local.lastAt && incoming.attempts > local.attempts);
+  const progress = newer ? incoming : local;
+  const favorite = Boolean(local.favorite || incoming.favorite);
+  const lastWrongAt = Math.max(lastMistake(local),lastMistake(incoming));
+  if (!newer && local.favorite === favorite && lastMistake(local) === lastWrongAt) return local;
+  return { ...progress, favorite, lastWrongAt, updatedAt:Math.max(local.updatedAt || local.lastAt, incoming.updatedAt || incoming.lastAt) };
 }
 
 export function reviewDay(mark) {
@@ -46,7 +71,7 @@ export function canShuffle(question) {
   if (question.type === 'judge' || question.options.length < 2) return false;
   const text = [question.stem, question.explanation, ...question.options.map(item => item.text)]
     .join('\n').normalize('NFKC');
-  const position = /以上|上述|前述|[前后上][一两二三四五六七八\d]+[个种项条者]|[前后]者|上述各项|第[一二三四五六七八\d]+[个项]|all of the above|none of the above/iu;
+  const position = /以上|上述|前述|上文|[上下](?:面|边|方)(?:的|所列|各|这|[一两二三四五六七八\d]|都|均|全|皆)|[前后上][一两二三四五六七八\d]+[个种项条者]|[前后]者|第[一二三四五六七八\d]+[个项]|(?:选项|答案)[1-8]|(?:above|preceding|previous)\b/iu;
   const letter = /(?:^|[^a-z])[a-h]{1,8}(?![a-z])/iu;
   return !position.test(text) && !letter.test(text);
 }
